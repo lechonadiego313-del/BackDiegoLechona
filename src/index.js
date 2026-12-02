@@ -129,6 +129,19 @@ function validatePersonnelConfig(rawConfig) {
   return { error: "", value: { cargo: cargo.slice(0, 120) } };
 }
 
+function validateSupplierConfig(rawConfig) {
+  const source = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {};
+  const allowedClassifications = new Set(["A", "B", "C", "Crítico"]);
+  const value = Object.fromEntries(["classification", "contact", "email", "phone", "nit", "rutExpiry", "chamberExpiry", "nextEvaluation"]
+    .map((key) => [key, String(source[key] || "").trim().slice(0, 200)]));
+  if (!allowedClassifications.has(value.classification)) return { error: "La clasificación del proveedor no es válida." };
+  if (value.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email)) return { error: "El correo del proveedor no es válido." };
+  for (const key of ["rutExpiry", "chamberExpiry", "nextEvaluation"]) {
+    if (value[key] && !recordDateMatchesMonth(value[key], value[key].slice(0, 7))) return { error: "Una fecha de la ficha del proveedor no es válida." };
+  }
+  return { error: "", value };
+}
+
 async function makeReport(ids, month) {
   const now = today();
   const alerts = [];
@@ -635,17 +648,17 @@ app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res
   const value = String(req.body.value || "").trim();
   if (!Object.hasOwn(MASTER_CATEGORIES, category)) return res.status(404).json({ error: "Tipo de maestro no encontrado." });
   if (!value) return res.status(400).json({ error: "El valor es obligatorio." });
-  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "personal" ? validatePersonnelConfig(req.body.config) : { error: "", value: {} };
+  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "personal" ? validatePersonnelConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : { error: "", value: {} };
   if (config.error) return res.status(400).json({ error: config.error });
   const [item, created] = await MasterItem.findOrCreate({ where: { category, value }, defaults: { category, value, config: config.value } });
   res.status(created ? 201 : 200).json(item);
 }));
 
 app.put("/api/masters/:category/:id", requireBodyObject, asyncRoute(async (req, res) => {
-  if (req.params.category !== "equipos") return res.status(400).json({ error: "Este maestro no admite configuración." });
-  const item = await MasterItem.findOne({ where: { id: req.params.id, category: "equipos" } });
-  if (!item) return res.status(404).json({ error: "Equipo no encontrado." });
-  const config = validateEquipmentConfig(req.body.config);
+  if (!new Set(["equipos", "proveedores"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
+  const item = await MasterItem.findOne({ where: { id: req.params.id, category: req.params.category } });
+  if (!item) return res.status(404).json({ error: "Elemento maestro no encontrado." });
+  const config = req.params.category === "equipos" ? validateEquipmentConfig(req.body.config) : validateSupplierConfig(req.body.config);
   if (config.error) return res.status(400).json({ error: config.error });
   await item.update({ config: config.value });
   res.json(item);

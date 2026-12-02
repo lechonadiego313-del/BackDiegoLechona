@@ -42,6 +42,49 @@ export function inferredFormatConfig(moduleId, name) {
 }
 
 export const DEFAULT_FORMATS = {
+  cap: [
+    {
+      id: "f_formacion_persona",
+      name: "Formación · seguimiento por persona",
+      freq: "Por evento",
+      fields: [
+        { n: "Persona", t: "responsable", u: "", min: "", max: "" },
+        { n: "Módulo", t: "txt", u: "", min: "", max: "" },
+        { n: "Horas programadas", t: "num", u: "h", min: 0, max: "" },
+        { n: "Horas cumplidas", t: "num", u: "h", min: 0, max: "" },
+        { n: "Concepto", t: "sel", u: "Aprobado,Requiere refuerzo,No aprobado", min: "", max: "" },
+        { n: "Impacto", t: "sel", u: "Alto,Medio,Bajo", min: "", max: "" },
+      ],
+    },
+    {
+      id: "f_capacitacion_persona",
+      name: "Capacitación · evaluación por persona",
+      freq: "Por evento",
+      fields: [
+        { n: "Persona", t: "responsable", u: "", min: "", max: "" },
+        { n: "Módulo", t: "txt", u: "", min: "", max: "" },
+        { n: "Calificación", t: "num", u: "%", min: 70, max: 100 },
+        { n: "Horas programadas", t: "num", u: "h", min: 0, max: "" },
+        { n: "Horas cumplidas", t: "num", u: "h", min: 0, max: "" },
+        { n: "Concepto", t: "sel", u: "Aprobado,Requiere refuerzo,No aprobado", min: "", max: "" },
+        { n: "Impacto", t: "sel", u: "Alto,Medio,Bajo", min: "", max: "" },
+      ],
+    },
+  ],
+  cp: [
+    {
+      id: "f_evaluacion_proveedor",
+      name: "Evaluación programada de proveedor",
+      freq: "Anual",
+      fields: [
+        { n: "Proveedor", t: "proveedor", u: "", min: "", max: "" },
+        { n: "Clasificación", t: "sel", u: "A,B,C,Crítico", min: "", max: "" },
+        { n: "Calificación", t: "num", u: "%", min: 70, max: 100 },
+        { n: "Documentación legal vigente", t: "cumple", u: "", min: "", max: "" },
+        { n: "Fichas técnicas vigentes", t: "cumple", u: "", min: "", max: "" },
+      ],
+    },
+  ],
   agua: [
     {
       id: "f_agua",
