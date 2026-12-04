@@ -20,7 +20,7 @@ function resolvedFormatConfig(moduleId, name, requestedConfig = {}) {
   const normalizedName = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
   if (moduleId === "lyd" && normalizedName.includes("CONCENTRACION")) return { bulkMode: "none", defaultResult: "" };
   const inferred = inferredFormatConfig(moduleId, name);
-  return inferred.bulkMode === "none" ? requestedConfig : inferred;
+  return inferred.bulkMode === "none" ? requestedConfig : { ...requestedConfig, ...inferred };
 }
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -30,6 +30,17 @@ const loginLimiter = rateLimit({
   message: { error: "Demasiados intentos de inicio de sesión. Espera 15 minutos e inténtalo de nuevo." },
 });
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+
+function validatedPdf(raw, required = false) {
+  if (!raw) return required ? { error: "Adjunta un archivo PDF." } : { error: "", value: null };
+  const name = String(raw.name || "").trim().slice(0, 255);
+  const mime = String(raw.mime || "").trim();
+  const data = String(raw.data || "");
+  if (!name || mime !== "application/pdf" || !data.startsWith("data:application/pdf;base64,") || data.length > 2_100_000) {
+    return { error: "El adjunto debe ser un PDF válido de máximo 1,5 MB." };
+  }
+  return { error: "", value: { name, mime, data } };
+}
 
 const allowedOrigins = (process.env.CORS_ORIGIN || "https://prueba-d-lechonaxdxd.vercel.app,http://localhost:5173,http://127.0.0.1:5173")
   .split(",")
@@ -119,7 +130,11 @@ function validateEquipmentConfig(rawConfig) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) {
     return { error: "El rango del equipo debe tener un mínimo y máximo válidos." };
   }
-  return { error: "", value: { type, min, max } };
+  const technicalSheet = validatedPdf(config.technicalSheet);
+  if (technicalSheet.error) return technicalSheet;
+  const serviceHistory = validatedPdf(config.serviceHistory);
+  if (serviceHistory.error) return serviceHistory;
+  return { error: "", value: { type, min, max, technicalSheet: technicalSheet.value, serviceHistory: serviceHistory.value } };
 }
 
 function validatePersonnelConfig(rawConfig) {
@@ -142,7 +157,7 @@ function validateSupplierConfig(rawConfig) {
   return { error: "", value };
 }
 
-async function makeReport(ids, month) {
+async function makeReport(ids, month, historical = false) {
   const now = today();
   const alerts = [];
   const rows = [];
@@ -151,7 +166,7 @@ async function makeReport(ids, month) {
   const moduleNames = new Map(MODULES.map(([id, name]) => [id, name]));
   const [records, formats, actions, schedules, documents] = await Promise.all([
     Record.findAll({
-      where: { moduleId: { [Op.in]: ids }, date: { [Op.gte]: `${month}-01`, [Op.lt]: nextMonth } },
+      where: { moduleId: { [Op.in]: ids }, ...(historical ? {} : { date: { [Op.gte]: `${month}-01`, [Op.lt]: nextMonth } }) },
       attributes: ["id", "moduleId", "fmt", "date", "resp", "vals", "times", "devs", "obs"],
     }),
     Format.findAll({ where: { moduleId: { [Op.in]: ids } }, attributes: ["id", "moduleId", "name"] }),
@@ -298,6 +313,35 @@ app.patch("/api/auth/users/:id/status", requireRoles("super", "user_admin"), req
   res.json(publicUser(user));
 }));
 
+app.put("/api/auth/users/:id", requireRoles("super", "user_admin"), requireBodyObject, asyncRoute(async (req, res) => {
+  const user = await User.findByPk(req.params.id);
+  if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
+  if (req.user.role !== "super" && user.role !== "user") return res.status(403).json({ error: "Solo el super administrador puede editar cuentas administrativas." });
+  const name = String(req.body.name || "").trim();
+  const username = String(req.body.username || "").trim().toLocaleLowerCase("en-US");
+  const role = String(req.body.role || user.role);
+  const password = String(req.body.password || "");
+  if (!/^[a-z0-9._-]{3,50}$/.test(username)) return res.status(400).json({ error: "El usuario no es válido." });
+  if (!name || name.length > 120) return res.status(400).json({ error: "El nombre es obligatorio y no puede superar 120 caracteres." });
+  if (!userRoles.has(role) || (req.user.role !== "super" && role !== "user")) return res.status(403).json({ error: "No puedes asignar ese rol." });
+  if (password && password.length < 12) return res.status(400).json({ error: "La nueva contraseña debe tener al menos 12 caracteres." });
+  if (user.role === "super" && role !== "super" && await User.count({ where: { role: "super" } }) <= 1) return res.status(409).json({ error: "No se puede cambiar el rol del último super administrador." });
+  const changes = { name, username, role };
+  if (password) changes.passwordHash = await bcrypt.hash(password, 12);
+  await user.update(changes);
+  res.json(publicUser(user));
+}));
+
+app.delete("/api/auth/users/:id", requireRoles("super", "user_admin"), asyncRoute(async (req, res) => {
+  const user = await User.findByPk(req.params.id);
+  if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
+  if (user.id === req.user.id) return res.status(400).json({ error: "No puedes eliminar tu propia cuenta." });
+  if (req.user.role !== "super" && user.role !== "user") return res.status(403).json({ error: "Solo el super administrador puede eliminar cuentas administrativas." });
+  if (user.role === "super" && await User.count({ where: { role: "super" } }) <= 1) return res.status(409).json({ error: "No se puede eliminar el último super administrador." });
+  await user.destroy();
+  res.status(204).end();
+}));
+
 app.get("/api/bootstrap", asyncRoute(async (_req, res) => {
   const [masterRows, formats, lastBackup] = await Promise.all([
     MasterItem.findAll({ order: [["category", "ASC"], ["value", "ASC"]] }),
@@ -345,6 +389,7 @@ app.get("/api/modules/:moduleId/:resource", requireModule, asyncRoute(async (req
   if (req.params.resource === "documents") query.attributes = { exclude: ["data"] };
   if (req.params.resource === "actions") query.include = [{ model: ActionEvidence, as: "evidences", attributes: { exclude: ["data"] } }];
   if (req.params.resource === "records") {
+    query.attributes = { exclude: ["attachmentData"] };
     const month = String(req.query.month || "");
     if (month && !validMonth(month)) return res.status(400).json({ error: "El mes debe tener el formato AAAA-MM." });
     if (month) {
@@ -428,7 +473,7 @@ app.delete("/api/modules/:moduleId/formats/:id", requireModule, asyncRoute(async
 }));
 
 app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asyncRoute(async (req, res) => {
-  const { fmt, date, resp = "", obs = "", vals = {}, times = {} } = req.body;
+  const { fmt, date, resp = "", obs = "", vals = {}, times = {}, attachment = null } = req.body;
   if (!fmt || !date || !vals || typeof vals !== "object" || Array.isArray(vals)) {
     return res.status(400).json({ error: "Formato, fecha y valores del registro son obligatorios." });
   }
@@ -439,6 +484,9 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
   }
   const format = await Format.findOne({ where: { id: fmt, moduleId: req.params.moduleId } });
   if (!format) return res.status(400).json({ error: "El formato indicado no existe en este programa." });
+  if (attachment && !format.config?.allowAttachment) return res.status(400).json({ error: "Este formato no admite adjuntos." });
+  const checkedAttachment = validatedPdf(attachment);
+  if (checkedAttachment.error) return res.status(400).json({ error: checkedAttachment.error });
   const timeValidationError = validateRecordTimes(format, times);
   if (timeValidationError) return res.status(400).json({ error: timeValidationError });
   const bulkValidationError = validateBulkValues(format, vals);
@@ -480,7 +528,12 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
   }
   const devs = [...evaluateRecord(format, vals, dynamicRanges), ...evaluateBulkRecord(format, vals)];
   const result = await sequelize.transaction(async (transaction) => {
-    const record = await Record.create({ moduleId: req.params.moduleId, fmt, date, resp, obs, vals, times, devs }, { transaction });
+    const record = await Record.create({
+      moduleId: req.params.moduleId, fmt, date, resp, obs, vals, times, devs,
+      attachmentName: checkedAttachment.value?.name || null,
+      attachmentMime: checkedAttachment.value?.mime || null,
+      attachmentData: checkedAttachment.value?.data || null,
+    }, { transaction });
     let action = null;
     if (devs.length) {
       action = await CorrectiveAction.create({
@@ -496,6 +549,12 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
     return { record, action };
   });
   res.status(201).json(result);
+}));
+
+app.get("/api/modules/:moduleId/records/:id/attachment", requireModule, asyncRoute(async (req, res) => {
+  const record = await Record.findOne({ where: { id: req.params.id, moduleId: req.params.moduleId }, attributes: ["id", "attachmentName", "attachmentMime", "attachmentData"] });
+  if (!record || !record.attachmentData) return res.status(404).json({ error: "El registro no tiene adjunto." });
+  res.json({ name: record.attachmentName, mime: record.attachmentMime, data: record.attachmentData });
 }));
 
 app.delete("/api/modules/:moduleId/records/:id", requireModule, asyncRoute(async (req, res) => {
@@ -648,17 +707,20 @@ app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res
   const value = String(req.body.value || "").trim();
   if (!Object.hasOwn(MASTER_CATEGORIES, category)) return res.status(404).json({ error: "Tipo de maestro no encontrado." });
   if (!value) return res.status(400).json({ error: "El valor es obligatorio." });
-  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "personal" ? validatePersonnelConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : { error: "", value: {} };
+  const productSheet = category === "productos" ? validatedPdf(req.body.config?.technicalSheet) : null;
+  if (productSheet?.error) return res.status(400).json({ error: productSheet.error });
+  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "personal" ? validatePersonnelConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : category === "productos" ? { error: "", value: { technicalSheet: productSheet.value } } : { error: "", value: {} };
   if (config.error) return res.status(400).json({ error: config.error });
   const [item, created] = await MasterItem.findOrCreate({ where: { category, value }, defaults: { category, value, config: config.value } });
   res.status(created ? 201 : 200).json(item);
 }));
 
 app.put("/api/masters/:category/:id", requireBodyObject, asyncRoute(async (req, res) => {
-  if (!new Set(["equipos", "proveedores"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
+  if (!new Set(["equipos", "proveedores", "productos"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
   const item = await MasterItem.findOne({ where: { id: req.params.id, category: req.params.category } });
   if (!item) return res.status(404).json({ error: "Elemento maestro no encontrado." });
-  const config = req.params.category === "equipos" ? validateEquipmentConfig(req.body.config) : validateSupplierConfig(req.body.config);
+  const productSheet = req.params.category === "productos" ? validatedPdf(req.body.config?.technicalSheet) : null;
+  const config = req.params.category === "equipos" ? validateEquipmentConfig(req.body.config) : req.params.category === "proveedores" ? validateSupplierConfig(req.body.config) : productSheet?.error ? productSheet : { error: "", value: { technicalSheet: productSheet.value } };
   if (config.error) return res.status(400).json({ error: config.error });
   await item.update({ config: config.value });
   res.json(item);
@@ -676,7 +738,7 @@ app.get("/api/reports", asyncRoute(async (req, res) => {
   if (!validMonth(month)) return res.status(400).json({ error: "El mes debe tener el formato AAAA-MM." });
   const ids = req.query.module ? [String(req.query.module)] : MODULES.map(([id]) => id);
   if (ids.some((id) => !moduleIds.has(id))) return res.status(400).json({ error: "Programa no encontrado." });
-  res.json(await makeReport(ids, month));
+  res.json(await makeReport(ids, month, req.query.history === "1"));
 }));
 
 app.get("/api/trace", asyncRoute(async (req, res) => {
@@ -746,6 +808,9 @@ async function start() {
   await sequelize.sync();
   await sequelize.query('ALTER TABLE "formats" ADD COLUMN IF NOT EXISTS "config" JSONB NOT NULL DEFAULT \'{}\'::jsonb');
   await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "times" JSONB NOT NULL DEFAULT \'{}\'::jsonb');
+  await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "attachmentName" VARCHAR(255)');
+  await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "attachmentMime" VARCHAR(120)');
+  await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "attachmentData" TEXT');
   await sequelize.query('ALTER TABLE "master_items" ADD COLUMN IF NOT EXISTS "config" JSONB NOT NULL DEFAULT \'{}\'::jsonb');
   await sequelize.query('ALTER TABLE "corrective_actions" ADD COLUMN IF NOT EXISTS "correction" TEXT NOT NULL DEFAULT \'\'');
   await sequelize.query('ALTER TABLE "corrective_actions" ADD COLUMN IF NOT EXISTS "cause" TEXT NOT NULL DEFAULT \'\'');

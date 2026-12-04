@@ -56,6 +56,7 @@ export function validateFormat({ name, freq, fields, config = {} }) {
   }
   if (!frequencies.has(freq)) return "La frecuencia indicada no es válida.";
   if (!config || typeof config !== "object" || Array.isArray(config)) return "La configuración del formato no es válida.";
+  if (config.allowAttachment != null && typeof config.allowAttachment !== "boolean") return "La opción de adjunto no es válida.";
   const bulkMode = config.bulkMode || "none";
   if (!new Set(["none", "personnel", "surfaces"]).has(bulkMode)) return "El modo de registro masivo no es válido.";
   if (bulkMode === "surfaces" && !new Set(["Cumple", "No cumple"]).has(config.defaultResult || "Cumple")) {

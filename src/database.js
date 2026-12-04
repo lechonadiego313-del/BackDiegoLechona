@@ -74,6 +74,9 @@ export const Record = sequelize.define(
     vals: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
     times: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
     devs: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+    attachmentName: { type: DataTypes.STRING(255), allowNull: true },
+    attachmentMime: { type: DataTypes.STRING(120), allowNull: true },
+    attachmentData: { type: DataTypes.TEXT, allowNull: true },
   },
   { tableName: "records", timestamps: true },
 );

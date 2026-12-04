@@ -1,0 +1,4 @@
+ALTER TABLE records
+  ADD COLUMN IF NOT EXISTS "attachmentName" VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS "attachmentMime" VARCHAR(120),
+  ADD COLUMN IF NOT EXISTS "attachmentData" TEXT;
