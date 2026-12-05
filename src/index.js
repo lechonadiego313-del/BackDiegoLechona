@@ -808,6 +808,13 @@ async function start() {
   }
   await sequelize.authenticate();
   await sequelize.sync();
+  // Sequelize checks and creates model indexes in separate statements. During a
+  // rolling deploy two instances can race between those operations, so payroll
+  // indexes are created explicitly and idempotently after the tables exist.
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_employees_active_name" ON "payroll_employees" ("active", "name")');
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "attendance_marks_employee_id_marked_at" ON "attendance_marks" ("employeeId", "markedAt")');
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_deductions_employee_id_date" ON "payroll_deductions" ("employeeId", "date")');
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "labor_letters_employee_id_issued_on" ON "labor_letters" ("employeeId", "issuedOn")');
   await sequelize.query('ALTER TABLE "formats" ADD COLUMN IF NOT EXISTS "config" JSONB NOT NULL DEFAULT \'{}\'::jsonb');
   await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "times" JSONB NOT NULL DEFAULT \'{}\'::jsonb');
   await sequelize.query('ALTER TABLE "records" ADD COLUMN IF NOT EXISTS "attachmentName" VARCHAR(255)');
