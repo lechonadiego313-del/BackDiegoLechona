@@ -799,6 +799,9 @@ app.use((error, _req, res, _next) => {
   if (error.name === "SequelizeValidationError") {
     return res.status(400).json({ error: "Los datos enviados no son válidos." });
   }
+  if (error.name === "SequelizeDatabaseError" && error.original?.code === "22P02") {
+    return res.status(400).json({ error: "La solicitud contiene un identificador o valor no válido." });
+  }
   res.status(500).json({ error: "Error interno del servidor." });
 });
 
