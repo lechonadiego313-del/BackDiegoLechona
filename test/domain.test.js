@@ -78,6 +78,13 @@ test("validateFormat accepts every fixed master field exposed by the frontend", 
   }), "");
 });
 
+test("format attachment option accepts only boolean values", () => {
+  const base = { name: "Control con soporte", freq: "Por evento", fields: [{ n: "Detalle", t: "txt" }] };
+  assert.equal(validateFormat({ ...base, config: { bulkMode: "none", allowAttachment: true } }), "");
+  assert.equal(validateFormat({ ...base, config: { bulkMode: "none", allowAttachment: false } }), "");
+  assert.match(validateFormat({ ...base, config: { bulkMode: "none", allowAttachment: "yes" } }), /adjunto/);
+});
+
 test("time is a valid independent field type with canonical record values", () => {
   const format = { fields: [{ n: "Hora de revisión", t: "time" }] };
   assert.equal(validateFormat({ name: "Revisión", freq: "Diario", fields: format.fields }), "");

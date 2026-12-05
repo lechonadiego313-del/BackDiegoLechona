@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS payroll_employees (id UUID PRIMARY KEY, document VARCHAR(30) NOT NULL UNIQUE, name VARCHAR(160) NOT NULL, phone VARCHAR(30) NOT NULL DEFAULT '', position VARCHAR(120) NOT NULL DEFAULT '', "hireDate" DATE, "shiftStart" VARCHAR(5) NOT NULL DEFAULT '', salary NUMERIC(14,2) NOT NULL CHECK (salary > 0), "transportAllowance" BOOLEAN NOT NULL DEFAULT TRUE, active BOOLEAN NOT NULL DEFAULT TRUE, history JSONB NOT NULL DEFAULT '[]'::jsonb, "createdAt" TIMESTAMPTZ NOT NULL, "updatedAt" TIMESTAMPTZ NOT NULL);
+CREATE INDEX IF NOT EXISTS payroll_employees_active_name ON payroll_employees(active, name);
+CREATE TYPE attendance_mark_type AS ENUM ('E','SA','EA','S');
+CREATE TABLE IF NOT EXISTS attendance_marks (id UUID PRIMARY KEY, "employeeId" UUID NOT NULL REFERENCES payroll_employees(id), type attendance_mark_type NOT NULL, "markedAt" TIMESTAMPTZ NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE, "createdBy" UUID REFERENCES users(id), "createdAt" TIMESTAMPTZ NOT NULL, "updatedAt" TIMESTAMPTZ NOT NULL);
+CREATE INDEX IF NOT EXISTS attendance_marks_employee_date ON attendance_marks("employeeId", "markedAt");
+CREATE TYPE payroll_deduction_kind AS ENUM ('Consumo','Préstamo','Adelanto');
+CREATE TABLE IF NOT EXISTS payroll_deductions (id UUID PRIMARY KEY, "employeeId" UUID NOT NULL REFERENCES payroll_employees(id), kind payroll_deduction_kind NOT NULL, amount NUMERIC(14,2) NOT NULL CHECK (amount > 0), date DATE NOT NULL, description VARCHAR(500) NOT NULL DEFAULT '', "createdBy" UUID NOT NULL REFERENCES users(id), "createdAt" TIMESTAMPTZ NOT NULL, "updatedAt" TIMESTAMPTZ NOT NULL);
+CREATE INDEX IF NOT EXISTS payroll_deductions_employee_date ON payroll_deductions("employeeId", date);
+CREATE TYPE labor_letter_kind AS ENUM ('Certificación laboral','Llamado de atención','Aviso de vacaciones','Autorización de permiso');
+CREATE TABLE IF NOT EXISTS labor_letters (id UUID PRIMARY KEY, "employeeId" UUID NOT NULL REFERENCES payroll_employees(id), kind labor_letter_kind NOT NULL, detail TEXT NOT NULL DEFAULT '', "issuedOn" DATE NOT NULL, "createdBy" UUID NOT NULL REFERENCES users(id), "createdAt" TIMESTAMPTZ NOT NULL, "updatedAt" TIMESTAMPTZ NOT NULL);
+CREATE INDEX IF NOT EXISTS labor_letters_employee_date ON labor_letters("employeeId", "issuedOn");

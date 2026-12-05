@@ -8,6 +8,7 @@ import { authenticate, publicUser, requireRoles, signAccessToken } from "./auth.
 import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } from "./modules.js";
 import { evaluateBulkRecord, evaluateRecord, parsePagination, recordDateMatchesMonth, traceRecordsSql, validMonth, validateBulkValues, validateFormat, validateRecordTimes, validateRecordValues } from "./domain.js";
 import dispatchRoutes from "./dispatch-routes.js";
+import payrollRoutes from "./payroll-routes.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -258,6 +259,7 @@ app.post("/api/auth/login", loginLimiter, requireBodyObject, asyncRoute(async (r
 }));
 
 app.use("/api", authenticate);
+app.use("/api", payrollRoutes);
 app.use("/api", dispatchRoutes);
 
 app.get("/api/auth/me", (req, res) => res.json(publicUser(req.user)));

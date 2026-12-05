@@ -176,6 +176,41 @@ export const User = sequelize.define(
   { tableName: "users", timestamps: true },
 );
 
+export const PayrollEmployee = sequelize.define("PayrollEmployee", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  document: { type: DataTypes.STRING(30), allowNull: false, unique: true },
+  name: { type: DataTypes.STRING(160), allowNull: false }, phone: { type: DataTypes.STRING(30), allowNull: false, defaultValue: "" },
+  position: { type: DataTypes.STRING(120), allowNull: false, defaultValue: "" }, hireDate: { type: DataTypes.DATEONLY, allowNull: true },
+  shiftStart: { type: DataTypes.STRING(5), allowNull: false, defaultValue: "" }, salary: { type: DataTypes.DECIMAL(14, 2), allowNull: false },
+  transportAllowance: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true }, active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  history: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+}, { tableName: "payroll_employees", timestamps: true, indexes: [{ fields: ["active", "name"] }] });
+
+export const AttendanceMark = sequelize.define("AttendanceMark", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
+  type: { type: DataTypes.ENUM("E", "SA", "EA", "S"), allowNull: false }, markedAt: { type: DataTypes.DATE, allowNull: false },
+  manual: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }, createdBy: { type: DataTypes.UUID, allowNull: true },
+}, { tableName: "attendance_marks", timestamps: true, indexes: [{ fields: ["employeeId", "markedAt"] }] });
+
+export const PayrollDeduction = sequelize.define("PayrollDeduction", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
+  kind: { type: DataTypes.ENUM("Consumo", "Préstamo", "Adelanto"), allowNull: false }, amount: { type: DataTypes.DECIMAL(14, 2), allowNull: false },
+  date: { type: DataTypes.DATEONLY, allowNull: false }, description: { type: DataTypes.STRING(500), allowNull: false, defaultValue: "" }, createdBy: { type: DataTypes.UUID, allowNull: false },
+}, { tableName: "payroll_deductions", timestamps: true, indexes: [{ fields: ["employeeId", "date"] }] });
+
+export const LaborLetter = sequelize.define("LaborLetter", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
+  kind: { type: DataTypes.ENUM("Certificación laboral", "Llamado de atención", "Aviso de vacaciones", "Autorización de permiso"), allowNull: false },
+  detail: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" }, issuedOn: { type: DataTypes.DATEONLY, allowNull: false }, createdBy: { type: DataTypes.UUID, allowNull: false },
+}, { tableName: "labor_letters", timestamps: true, indexes: [{ fields: ["employeeId", "issuedOn"] }] });
+
+PayrollEmployee.hasMany(AttendanceMark, { as: "marks", foreignKey: "employeeId" });
+AttendanceMark.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
+PayrollEmployee.hasMany(PayrollDeduction, { as: "deductions", foreignKey: "employeeId" });
+PayrollDeduction.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
+PayrollEmployee.hasMany(LaborLetter, { as: "letters", foreignKey: "employeeId" });
+LaborLetter.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
+
 export const DispatchProduct = sequelize.define("DispatchProduct", {
   id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
   name: { type: DataTypes.STRING(160), allowNull: false },
