@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import { AccessGroup, User } from "./database.js";
-import { effectiveModuleIds } from "./module-access.js";
+import { effectivePermissions } from "./module-access.js";
 
 export const accessGroupInclude = { model: AccessGroup, as: "accessGroup" };
 
@@ -41,7 +41,9 @@ export async function authenticate(req, res, next) {
       return res.status(401).json({ error: "La cuenta no existe o está desactivada." });
     }
     req.user = user;
-    req.moduleIds = new Set(effectiveModuleIds(user));
+    const { moduleIds, payrollSectionIds } = effectivePermissions(user);
+    req.moduleIds = new Set(moduleIds);
+    req.payrollSectionIds = new Set(payrollSectionIds);
     res.set("Cache-Control", "no-store");
     next();
   } catch (error) {
@@ -66,6 +68,12 @@ export function requireModuleAccess(moduleId) {
   return (req, res, next) => req.moduleIds.has(moduleId) ? next() : denyModule(res);
 }
 
+export function requirePayrollSection(sectionId) {
+  return (req, res, next) => req.payrollSectionIds.has(sectionId)
+    ? next()
+    : res.status(403).json({ code: "MODULE_ACCESS_DENIED", error: "No tienes acceso a esta sección de Nómina." });
+}
+
 export function publicUser(user) {
   return {
     id: user.id,
@@ -73,7 +81,7 @@ export function publicUser(user) {
     name: user.name,
     role: user.role,
     accessGroupId: user.accessGroupId,
-    moduleIds: effectiveModuleIds(user),
+    ...effectivePermissions(user),
     active: user.active,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,

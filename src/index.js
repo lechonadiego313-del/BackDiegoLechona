@@ -5,7 +5,7 @@ import { rateLimit } from "express-rate-limit";
 import { Op } from "sequelize";
 import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
 import { accessGroupInclude, authenticate, denyModule, publicUser, requireModuleAccess, requireRoles, signAccessToken } from "./auth.js";
-import { ACCESS_MODULES, validateAccessGroup } from "./module-access.js";
+import { ACCESS_MODULES, publicAccessGroup, validateAccessGroup } from "./module-access.js";
 import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } from "./modules.js";
 import { evaluateBulkRecord, evaluateRecord, parsePagination, recordDateMatchesMonth, traceRecordsSql, validMonth, validateBulkValues, validateFormat, validateRecordTimes, validateRecordValues } from "./domain.js";
 import dispatchRoutes from "./dispatch-routes.js";
@@ -278,13 +278,13 @@ app.use(["/api/auth/users", "/api/auth/access-groups"], manageUsers);
 
 app.get("/api/auth/access-groups", asyncRoute(async (_req, res) => {
   const groups = await AccessGroup.findAll({ order: [["name", "ASC"]] });
-  res.json({ groups, modules: ACCESS_MODULES });
+  res.json({ groups: groups.map(publicAccessGroup), modules: ACCESS_MODULES });
 }));
 
 app.post("/api/auth/access-groups", requireBodyObject, asyncRoute(async (req, res) => {
   const group = validateAccessGroup(req.body);
   if (group.error) return res.status(400).json({ error: group.error });
-  res.status(201).json(await AccessGroup.create(group));
+  res.status(201).json(publicAccessGroup(await AccessGroup.create(group)));
 }));
 
 app.put("/api/auth/access-groups/:id", requireBodyObject, asyncRoute(async (req, res) => {
@@ -292,7 +292,7 @@ app.put("/api/auth/access-groups/:id", requireBodyObject, asyncRoute(async (req,
   if (changes.error) return res.status(400).json({ error: changes.error });
   const group = await AccessGroup.findByPk(req.params.id);
   if (!group) return res.status(404).json({ error: "Grupo no encontrado." });
-  res.json(await group.update(changes));
+  res.json(publicAccessGroup(await group.update(changes)));
 }));
 
 app.delete("/api/auth/access-groups/:id", asyncRoute(async (req, res) => {
