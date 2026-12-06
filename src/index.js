@@ -10,6 +10,7 @@ import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } fro
 import { evaluateBulkRecord, evaluateRecord, parsePagination, recordDateMatchesMonth, traceRecordsSql, validMonth, validateBulkValues, validateFormat, validateRecordTimes, validateRecordValues } from "./domain.js";
 import dispatchRoutes from "./dispatch-routes.js";
 import payrollRoutes from "./payroll-routes.js";
+import { personnelDirectory } from "./personnel-directory.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -144,13 +145,6 @@ function validateEquipmentConfig(rawConfig) {
   const serviceHistory = validatedPdf(config.serviceHistory);
   if (serviceHistory.error) return serviceHistory;
   return { error: "", value: { type, min, max, technicalSheet: technicalSheet.value, serviceHistory: serviceHistory.value } };
-}
-
-function validatePersonnelConfig(rawConfig) {
-  const config = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {};
-  const cargo = String(config.cargo || "").trim();
-  if (!cargo) return { error: "El cargo del integrante del personal es obligatorio." };
-  return { error: "", value: { cargo: cargo.slice(0, 120) } };
 }
 
 function validateSupplierConfig(rawConfig) {
@@ -413,11 +407,16 @@ async function bootstrapMasters(formats, programs, canManageMasters) {
       if (Object.hasOwn(masterCategoryByField, field.t)) categories.add(masterCategoryByField[field.t]);
     }
   }
-  const rows = await MasterItem.findAll({
-    where: { category: { [Op.in]: [...categories] } },
-    order: [["category", "ASC"], ["value", "ASC"]],
-  });
+  const includesPersonnel = categories.delete("personal");
+  const [rows, personnel] = await Promise.all([
+    MasterItem.findAll({
+      where: { category: { [Op.in]: [...categories] } },
+      order: [["category", "ASC"], ["value", "ASC"]],
+    }),
+    includesPersonnel ? personnelDirectory() : [],
+  ]);
   const masters = Object.fromEntries([...categories].map((category) => [category, []]));
+  if (includesPersonnel) masters.personal = personnel;
   for (const item of rows) {
     if (canManageMasters) {
       masters[item.category].push(item);
@@ -582,7 +581,10 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
   if (bulkMode !== "none") {
     const category = bulkMode === "personnel" ? "personal" : "superficies";
     const submittedItems = vals.__bulk.items;
-    const masterRows = await MasterItem.findAll({ where: { category, id: { [Op.in]: submittedItems.map((item) => item.masterId) } } });
+    const submittedIds = new Set(submittedItems.map((item) => item.masterId));
+    const masterRows = category === "personal"
+      ? (await personnelDirectory()).filter((item) => submittedIds.has(item.id))
+      : await MasterItem.findAll({ where: { category, id: { [Op.in]: [...submittedIds] } } });
     const mastersById = new Map(masterRows.map((item) => [item.id, item]));
     if (mastersById.size !== submittedItems.length) return res.status(400).json({ error: "Uno o más elementos del maestro ya no existen." });
     if (bulkMode === "surfaces") {
@@ -782,19 +784,20 @@ app.delete("/api/modules/:moduleId/actions/:id", requireModule, asyncRoute(async
 app.get("/api/masters", asyncRoute(async (_req, res) => {
   const entries = await Promise.all(Object.keys(MASTER_CATEGORIES).map(async (category) => [
     category,
-    await MasterItem.findAll({ where: { category }, order: [["value", "ASC"]] }),
+    category === "personal" ? await personnelDirectory() : await MasterItem.findAll({ where: { category }, order: [["value", "ASC"]] }),
   ]));
   res.json(Object.fromEntries(entries));
 }));
 
 app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res) => {
   const { category } = req.params;
+  if (category === "personal") return res.status(409).json({ error: "Crea la ficha completa desde Maestros · Personal." });
   const value = String(req.body.value || "").trim();
   if (!Object.hasOwn(MASTER_CATEGORIES, category)) return res.status(404).json({ error: "Tipo de maestro no encontrado." });
   if (!value) return res.status(400).json({ error: "El valor es obligatorio." });
   const productSheet = category === "productos" ? validatedPdf(req.body.config?.technicalSheet) : null;
   if (productSheet?.error) return res.status(400).json({ error: productSheet.error });
-  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "personal" ? validatePersonnelConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : category === "productos" ? { error: "", value: { technicalSheet: productSheet.value } } : { error: "", value: {} };
+  const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : category === "productos" ? { error: "", value: { technicalSheet: productSheet.value } } : { error: "", value: {} };
   if (config.error) return res.status(400).json({ error: config.error });
   const [item, created] = await MasterItem.findOrCreate({ where: { category, value }, defaults: { category, value, config: config.value } });
   res.status(created ? 201 : 200).json(item);
@@ -865,6 +868,7 @@ async function exportBackup(req, month) {
   const mae = Object.fromEntries(categories.map((category) => [
     category, masterRows.filter((item) => item.category === category).map((item) => item.value),
   ]));
+  if (categories.includes("personal")) mae.personal = (await personnelDirectory()).map((item) => item.value);
   return { mods: programs, mae, lastBackup: await getLastBackup() };
 }
 
@@ -883,6 +887,12 @@ app.use((error, req, res, _next) => {
       ? "Reasigna las cuentas de este grupo antes de eliminarlo."
       : "El grupo de acceso ya no existe.";
     return res.status(409).json({ error: message });
+  }
+  if (error.name === "SequelizeForeignKeyConstraintError" && error.index === "payroll_employees_masterItemId_fkey") {
+    return res.status(409).json({ error: "El registro del maestro está vinculado a Nómina o ya no existe." });
+  }
+  if (error.status === 400 || error.status === 404 || error.status === 409) {
+    return res.status(error.status).json({ error: error.message });
   }
   console.error(error);
   if (error.name === "SequelizeUniqueConstraintError") {

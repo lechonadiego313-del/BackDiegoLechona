@@ -187,6 +187,10 @@ User.belongsTo(AccessGroup, { as: "accessGroup", foreignKey: "accessGroupId", on
 export async function syncDatabase() {
   await sequelize.sync();
   await sequelize.query('ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "accessGroupId" UUID REFERENCES "access_groups" ("id") ON DELETE RESTRICT');
+  await sequelize.query('ALTER TABLE "payroll_employees" ADD COLUMN IF NOT EXISTS "masterItemId" UUID REFERENCES "master_items" ("id") ON DELETE RESTRICT');
+  await sequelize.query('CREATE UNIQUE INDEX IF NOT EXISTS "payroll_employees_master_item" ON "payroll_employees" ("masterItemId")');
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_applied_on" ON "payroll_movements" ("appliedOn", "employeeId") WHERE "voidedAt" IS NULL');
+  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_dates" ON "payroll_movements" ("startDate", "endDate")');
 }
 
 export const PayrollEmployee = sequelize.define("PayrollEmployee", {
@@ -198,6 +202,26 @@ export const PayrollEmployee = sequelize.define("PayrollEmployee", {
   transportAllowance: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true }, active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   history: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
 }, { tableName: "payroll_employees", timestamps: true });
+
+PayrollEmployee.belongsTo(MasterItem, { as: "masterItem", foreignKey: "masterItemId", onDelete: "RESTRICT" });
+
+export const PayrollMovement = sequelize.define("PayrollMovement", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  employeeId: { type: DataTypes.UUID, allowNull: false },
+  kind: { type: DataTypes.STRING(24), allowNull: false },
+  startDate: { type: DataTypes.DATEONLY, allowNull: false },
+  endDate: { type: DataTypes.DATEONLY, allowNull: false },
+  appliedOn: { type: DataTypes.DATEONLY, allowNull: true },
+  amount: { type: DataTypes.DECIMAL(14, 2), allowNull: false, defaultValue: 0 },
+  contributionAdjustment: { type: DataTypes.DECIMAL(14, 2), allowNull: false, defaultValue: 0 },
+  description: { type: DataTypes.STRING(500), allowNull: false },
+  reference: { type: DataTypes.STRING(120), allowNull: false, defaultValue: "" },
+  createdBy: { type: DataTypes.UUID, allowNull: false },
+  updatedBy: { type: DataTypes.UUID, allowNull: false },
+  voidedAt: { type: DataTypes.DATE, allowNull: true },
+  voidReason: { type: DataTypes.STRING(500), allowNull: true },
+}, { tableName: "payroll_movements", timestamps: true });
+PayrollMovement.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId", onDelete: "RESTRICT" });
 
 export const AttendanceMark = sequelize.define("AttendanceMark", {
   id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },

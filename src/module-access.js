@@ -6,11 +6,15 @@ const PAYROLL_SECTIONS = [
   ["people", "Personal"],
   ["deductions", "Consumos y préstamos"],
   ["calculate", "Nómina"],
+  ["events", "Incapacidades y novedades"],
+  ["bonuses", "Bonos y reconocimientos"],
+  ["reports", "Reportes"],
   ["letters", "Cartas"],
   ["settings", "Ajustes"],
 ];
 const payrollPermissionId = (id) => `payroll:${id}`;
 const payrollPermissionIds = PAYROLL_SECTIONS.map(([id]) => payrollPermissionId(id));
+const legacyPayrollPermissions = ["mark", "attendance", "people", "deductions", "calculate", "letters", "settings"].map(payrollPermissionId);
 
 export const ACCESS_MODULES = [
   ...MODULES,
@@ -28,7 +32,7 @@ const accessModuleIds = ACCESS_MODULES.map(({ id }) => id);
 const knownPermissions = new Set([...accessModuleIds, ...payrollPermissionIds]);
 
 function normalizeGroupPermissions(ids) {
-  return [...new Set(ids.flatMap((id) => id === "payroll" ? payrollPermissionIds : [id]))];
+  return [...new Set(ids.flatMap((id) => id === "payroll" ? legacyPayrollPermissions : [id]))];
 }
 
 export function publicAccessGroup(group) {
