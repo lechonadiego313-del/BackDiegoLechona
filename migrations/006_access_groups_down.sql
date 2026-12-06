@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE "users" DROP COLUMN IF EXISTS "accessGroupId";
+DROP TABLE IF EXISTS "access_groups";
+
+COMMIT;

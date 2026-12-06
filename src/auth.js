@@ -1,5 +1,8 @@
 import jwt from "jsonwebtoken";
-import { User } from "./database.js";
+import { AccessGroup, User } from "./database.js";
+import { effectiveModuleIds } from "./module-access.js";
+
+export const accessGroupInclude = { model: AccessGroup, as: "accessGroup" };
 
 const JWT_ISSUER = "lechona-api";
 const JWT_AUDIENCE = "lechona-app";
@@ -33,11 +36,13 @@ export async function authenticate(req, res, next) {
   }
 
   try {
-    const user = await User.findByPk(payload.sub);
+    const user = await User.findByPk(payload.sub, { include: [accessGroupInclude] });
     if (!user || !user.active) {
       return res.status(401).json({ error: "La cuenta no existe o está desactivada." });
     }
     req.user = user;
+    req.moduleIds = new Set(effectiveModuleIds(user));
+    res.set("Cache-Control", "no-store");
     next();
   } catch (error) {
     next(error);
@@ -53,12 +58,22 @@ export function requireRoles(...roles) {
   };
 }
 
+export function denyModule(res) {
+  return res.status(403).json({ code: "MODULE_ACCESS_DENIED", error: "No tienes acceso a este módulo." });
+}
+
+export function requireModuleAccess(moduleId) {
+  return (req, res, next) => req.moduleIds.has(moduleId) ? next() : denyModule(res);
+}
+
 export function publicUser(user) {
   return {
     id: user.id,
     username: user.username,
     name: user.name,
     role: user.role,
+    accessGroupId: user.accessGroupId,
+    moduleIds: effectiveModuleIds(user),
     active: user.active,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,

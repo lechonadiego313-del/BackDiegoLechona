@@ -1,0 +1,11 @@
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS "access_groups" (
+  "id" UUID PRIMARY KEY,
+  "name" VARCHAR(100) NOT NULL UNIQUE,
+  "moduleIds" JSONB NOT NULL DEFAULT '[]'::jsonb
+);
+
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "accessGroupId" UUID REFERENCES "access_groups" ("id") ON DELETE RESTRICT;
+
+COMMIT;

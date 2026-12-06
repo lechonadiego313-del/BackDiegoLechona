@@ -157,6 +157,12 @@ export const AppSetting = sequelize.define(
   { tableName: "app_settings", timestamps: false },
 );
 
+export const AccessGroup = sequelize.define("AccessGroup", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  name: { type: DataTypes.STRING(100), allowNull: false, unique: true },
+  moduleIds: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+}, { tableName: "access_groups", timestamps: false });
+
 export const User = sequelize.define(
   "User",
   {
@@ -175,6 +181,13 @@ export const User = sequelize.define(
   },
   { tableName: "users", timestamps: true },
 );
+
+User.belongsTo(AccessGroup, { as: "accessGroup", foreignKey: "accessGroupId", onDelete: "RESTRICT" });
+
+export async function syncDatabase() {
+  await sequelize.sync();
+  await sequelize.query('ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "accessGroupId" UUID REFERENCES "access_groups" ("id") ON DELETE RESTRICT');
+}
 
 export const PayrollEmployee = sequelize.define("PayrollEmployee", {
   id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },

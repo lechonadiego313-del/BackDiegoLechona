@@ -195,6 +195,7 @@ test("trace query performs exact case-insensitive JSON value matching in Postgre
   assert.match(sql, /jsonb_each_text/);
   assert.match(sql, /lower\(field\.value\) = lower\(\$lot\)/);
   assert.match(sql, /WHERE EXISTS/);
+  assert.match(sql, /r\."moduleId" = ANY\(\$moduleIds::text\[\]\)/);
   assert.match(sql, /\$lot/);
   assert.doesNotMatch(sql, /ILIKE|%/);
 });

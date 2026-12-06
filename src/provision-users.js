@@ -18,7 +18,7 @@ if (additions.length) await appendFile(envPath, `\n${additions.join("\n")}\n`, {
 process.env.JWT_SECRET = environment.JWT_SECRET || additions.find((line) => line.startsWith("JWT_SECRET=")).slice("JWT_SECRET=".length);
 process.env.CORS_ORIGIN = environment.CORS_ORIGIN || "https://prueba-d-lechonaxdxd.vercel.app,http://localhost:5173,http://127.0.0.1:5173";
 
-const { sequelize, User } = await import("./database.js");
+const { sequelize, syncDatabase, User } = await import("./database.js");
 const initialAccounts = [
   { username: "super", name: "Super administrador", role: "super" },
   { username: "usuarios", name: "Administrador de usuarios", role: "user_admin" },
@@ -27,7 +27,7 @@ const generated = [];
 
 try {
   await sequelize.authenticate();
-  await sequelize.sync();
+  await syncDatabase();
 
   for (const account of initialAccounts) {
     const existing = await User.findOne({ where: { username: account.username } });

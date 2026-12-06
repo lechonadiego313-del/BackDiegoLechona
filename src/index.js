@@ -3,8 +3,9 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import { rateLimit } from "express-rate-limit";
 import { Op } from "sequelize";
-import { sequelize, Document, Format, Record, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
-import { authenticate, publicUser, requireRoles, signAccessToken } from "./auth.js";
+import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
+import { accessGroupInclude, authenticate, denyModule, publicUser, requireModuleAccess, requireRoles, signAccessToken } from "./auth.js";
+import { ACCESS_MODULES, validateAccessGroup } from "./module-access.js";
 import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } from "./modules.js";
 import { evaluateBulkRecord, evaluateRecord, parsePagination, recordDateMatchesMonth, traceRecordsSql, validMonth, validateBulkValues, validateFormat, validateRecordTimes, validateRecordValues } from "./domain.js";
 import dispatchRoutes from "./dispatch-routes.js";
@@ -15,6 +16,12 @@ const port = Number(process.env.PORT || 3000);
 const moduleIds = new Set(MODULES.map(([id]) => id));
 const scheduleIntervals = new Set(["Única", "1", "7", "15", "30", "90", "180", "365"]);
 const userRoles = new Set(["super", "user_admin", "user"]);
+const manageUsers = requireRoles("super", "user_admin");
+const masterCategoryByField = {
+  producto: "productos", area: "areas", punto: "puntos", proveedor: "proveedores",
+  cliente: "clientes", equipo: "equipos", responsable: "personal", superficie: "superficies",
+  utensilio: "utensilios", tipo_plaga: "tipos_plagas",
+};
 const actionStates = new Set(["Abierta", "En proceso", "Pendiente de verificación", "Cerrada"]);
 
 function resolvedFormatConfig(moduleId, name, requestedConfig = {}) {
@@ -70,6 +77,7 @@ app.use(express.json({ limit: "20mb" }));
 
 function requireModule(req, res, next) {
   if (!moduleIds.has(req.params.moduleId)) return res.status(404).json({ error: "Programa no encontrado." });
+  if (!req.moduleIds.has(req.params.moduleId)) return denyModule(res);
   next();
 }
 
@@ -184,7 +192,7 @@ async function makeReport(ids, month, historical = false) {
       attributes: ["moduleId", "name", "ver", "rev"],
     }),
   ]);
-  const formatNames = new Map(formats.map((format) => [format.id, format.name]));
+  const formatNames = new Map(formats.map((format) => [`${format.moduleId}:${format.id}`, format.name]));
   const totals = {
     records: records.length,
     deviations: records.filter((record) => record.devs.length).length,
@@ -197,7 +205,7 @@ async function makeReport(ids, month, historical = false) {
       moduleId: record.moduleId,
       moduleName,
       formatId: record.fmt,
-      format: formatNames.get(record.fmt) || "(formato eliminado)",
+      format: formatNames.get(`${record.moduleId}:${record.fmt}`) || "(formato eliminado)",
       date: record.date,
       responsible: record.resp,
       values: record.vals,
@@ -248,7 +256,7 @@ app.post("/api/auth/login", loginLimiter, requireBodyObject, asyncRoute(async (r
   const password = String(req.body.password || "");
   if (!username || !password) return res.status(400).json({ error: "Usuario y contraseña son obligatorios." });
 
-  const user = await User.findOne({ where: { username } });
+  const user = await User.findOne({ where: { username }, include: [accessGroupInclude] });
   const passwordMatches = user && await bcrypt.compare(password, user.passwordHash);
   if (!passwordMatches || !user.active) {
     return res.status(401).json({ error: "Usuario o contraseña incorrectos." });
@@ -261,18 +269,57 @@ app.post("/api/auth/login", loginLimiter, requireBodyObject, asyncRoute(async (r
 app.use("/api", authenticate);
 app.use("/api", payrollRoutes);
 app.use("/api", dispatchRoutes);
+app.use("/api/masters", requireModuleAccess("mae"));
+app.use("/api/backup", requireModuleAccess("bk"));
 
 app.get("/api/auth/me", (req, res) => res.json(publicUser(req.user)));
 
-app.get("/api/auth/users", requireRoles("super", "user_admin"), asyncRoute(async (_req, res) => {
+app.use(["/api/auth/users", "/api/auth/access-groups"], manageUsers);
+
+app.get("/api/auth/access-groups", asyncRoute(async (_req, res) => {
+  const groups = await AccessGroup.findAll({ order: [["name", "ASC"]] });
+  res.json({ groups, modules: ACCESS_MODULES });
+}));
+
+app.post("/api/auth/access-groups", requireBodyObject, asyncRoute(async (req, res) => {
+  const group = validateAccessGroup(req.body);
+  if (group.error) return res.status(400).json({ error: group.error });
+  res.status(201).json(await AccessGroup.create(group));
+}));
+
+app.put("/api/auth/access-groups/:id", requireBodyObject, asyncRoute(async (req, res) => {
+  const changes = validateAccessGroup(req.body);
+  if (changes.error) return res.status(400).json({ error: changes.error });
+  const group = await AccessGroup.findByPk(req.params.id);
+  if (!group) return res.status(404).json({ error: "Grupo no encontrado." });
+  res.json(await group.update(changes));
+}));
+
+app.delete("/api/auth/access-groups/:id", asyncRoute(async (req, res) => {
+  const deleted = await AccessGroup.destroy({ where: { id: req.params.id } });
+  if (!deleted) return res.status(404).json({ error: "Grupo no encontrado." });
+  res.status(204).end();
+}));
+
+async function requestedAccessGroup(role, id) {
+  if (role !== "user" || id == null || id === "") return { accessGroupId: null };
+  if (typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+    return { error: "Selecciona un grupo de acceso válido." };
+  }
+  const group = await AccessGroup.findByPk(id);
+  if (!group) return { error: "El grupo de acceso ya no existe." };
+  return { accessGroupId: group.id, group };
+}
+
+app.get("/api/auth/users", asyncRoute(async (_req, res) => {
   const users = await User.findAll({
-    attributes: ["id", "username", "name", "role", "active", "createdAt", "lastLoginAt"],
+    attributes: ["id", "username", "name", "role", "active", "createdAt", "lastLoginAt", "accessGroupId"],
     order: [["createdAt", "ASC"]],
   });
   res.json(users);
 }));
 
-app.post("/api/auth/users", requireRoles("super", "user_admin"), requireBodyObject, asyncRoute(async (req, res) => {
+app.post("/api/auth/users", requireBodyObject, asyncRoute(async (req, res) => {
   const username = String(req.body.username || "").trim().toLocaleLowerCase("en-US");
   const name = String(req.body.name || "").trim();
   const password = String(req.body.password || "");
@@ -291,11 +338,14 @@ app.post("/api/auth/users", requireRoles("super", "user_admin"), requireBodyObje
   const existing = await User.findOne({ where: { username } });
   if (existing) return res.status(409).json({ error: "Ya existe una cuenta con ese nombre de usuario." });
   const passwordHash = await bcrypt.hash(password, 12);
-  const user = await User.create({ username, name, passwordHash, role });
+  const { accessGroupId, group, error } = await requestedAccessGroup(role, req.body.accessGroupId);
+  if (error) return res.status(400).json({ error });
+  const user = await User.create({ username, name, passwordHash, role, accessGroupId });
+  user.accessGroup = group;
   res.status(201).json(publicUser(user));
 }));
 
-app.patch("/api/auth/users/:id/status", requireRoles("super", "user_admin"), requireBodyObject, asyncRoute(async (req, res) => {
+app.patch("/api/auth/users/:id/status", requireBodyObject, asyncRoute(async (req, res) => {
   if (typeof req.body.active !== "boolean") {
     return res.status(400).json({ error: "El estado active debe ser verdadero o falso." });
   }
@@ -312,10 +362,11 @@ app.patch("/api/auth/users/:id/status", requireRoles("super", "user_admin"), req
     if (activeSuperCount <= 1) return res.status(409).json({ error: "No se puede desactivar el último super administrador activo." });
   }
   await user.update({ active: req.body.active });
+  await user.reload({ include: [accessGroupInclude] });
   res.json(publicUser(user));
 }));
 
-app.put("/api/auth/users/:id", requireRoles("super", "user_admin"), requireBodyObject, asyncRoute(async (req, res) => {
+app.put("/api/auth/users/:id", requireBodyObject, asyncRoute(async (req, res) => {
   const user = await User.findByPk(req.params.id);
   if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
   if (req.user.role !== "super" && user.role !== "user") return res.status(403).json({ error: "Solo el super administrador puede editar cuentas administrativas." });
@@ -328,13 +379,18 @@ app.put("/api/auth/users/:id", requireRoles("super", "user_admin"), requireBodyO
   if (!userRoles.has(role) || (req.user.role !== "super" && role !== "user")) return res.status(403).json({ error: "No puedes asignar ese rol." });
   if (password && password.length < 12) return res.status(400).json({ error: "La nueva contraseña debe tener al menos 12 caracteres." });
   if (user.role === "super" && role !== "super" && await User.count({ where: { role: "super" } }) <= 1) return res.status(409).json({ error: "No se puede cambiar el rol del último super administrador." });
-  const changes = { name, username, role };
+  if (user.id === req.user.id && role !== user.role) return res.status(400).json({ error: "Pide a otro super administrador que cambie tu rol." });
+  const groupId = Object.hasOwn(req.body, "accessGroupId") ? req.body.accessGroupId : user.accessGroupId;
+  const { accessGroupId, group, error } = await requestedAccessGroup(role, groupId);
+  if (error) return res.status(400).json({ error });
+  const changes = { name, username, role, accessGroupId };
   if (password) changes.passwordHash = await bcrypt.hash(password, 12);
   await user.update(changes);
+  user.accessGroup = group;
   res.json(publicUser(user));
 }));
 
-app.delete("/api/auth/users/:id", requireRoles("super", "user_admin"), asyncRoute(async (req, res) => {
+app.delete("/api/auth/users/:id", asyncRoute(async (req, res) => {
   const user = await User.findByPk(req.params.id);
   if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
   if (user.id === req.user.id) return res.status(400).json({ error: "No puedes eliminar tu propia cuenta." });
@@ -344,25 +400,52 @@ app.delete("/api/auth/users/:id", requireRoles("super", "user_admin"), asyncRout
   res.status(204).end();
 }));
 
-app.get("/api/bootstrap", asyncRoute(async (_req, res) => {
-  const [masterRows, formats, lastBackup] = await Promise.all([
-    MasterItem.findAll({ order: [["category", "ASC"], ["value", "ASC"]] }),
-    Format.findAll({ attributes: ["id", "moduleId", "name", "fields", "config"], order: [["createdAt", "ASC"]] }),
-    getLastBackup(),
+function allowedPrograms(req) {
+  return MODULES.filter(([id]) => req.moduleIds.has(id)).map(([id, name]) => ({ id, name }));
+}
+
+async function bootstrapMasters(formats, programs, canManageMasters) {
+  const categories = new Set(canManageMasters ? Object.keys(MASTER_CATEGORIES) : []);
+  if (programs.length) categories.add("personal");
+  for (const format of formats) {
+    if (format.config?.bulkMode === "surfaces") categories.add("superficies");
+    for (const field of format.fields) {
+      if (Object.hasOwn(masterCategoryByField, field.t)) categories.add(masterCategoryByField[field.t]);
+    }
+  }
+  const rows = await MasterItem.findAll({
+    where: { category: { [Op.in]: [...categories] } },
+    order: [["category", "ASC"], ["value", "ASC"]],
+  });
+  const masters = Object.fromEntries([...categories].map((category) => [category, []]));
+  for (const item of rows) {
+    if (canManageMasters) {
+      masters[item.category].push(item);
+    } else {
+      const { id, value, category, config } = item;
+      const entry = { id, value };
+      if (category === "equipos") entry.config = { min: config?.min, max: config?.max };
+      masters[category].push(entry);
+    }
+  }
+  return masters;
+}
+
+app.get("/api/bootstrap", asyncRoute(async (req, res) => {
+  const modules = allowedPrograms(req);
+  const formats = await Format.findAll({
+    where: { moduleId: { [Op.in]: modules.map(({ id }) => id) } },
+    attributes: ["id", "moduleId", "name", "fields", "config"],
+    order: [["createdAt", "ASC"]],
+  });
+  const [masters, lastBackup] = await Promise.all([
+    bootstrapMasters(formats, modules, req.moduleIds.has("mae")),
+    req.moduleIds.has("bk") ? getLastBackup() : "",
   ]);
-  const masters = Object.fromEntries(Object.keys(MASTER_CATEGORIES).map((category) => [category, []]));
-  masterRows.forEach((item) => {
-    if (Object.hasOwn(masters, item.category)) masters[item.category].push(item);
-  });
-  res.json({
-    modules: MODULES.map(([id, name]) => ({ id, name })),
-    masters,
-    formats,
-    lastBackup,
-  });
+  res.json({ user: publicUser(req.user), modules, masters, formats, lastBackup });
 }));
 
-app.get("/api/modules", (_req, res) => res.json(MODULES.map(([id, name]) => ({ id, name }))));
+app.get("/api/modules", (req, res) => res.json(allowedPrograms(req)));
 
 app.get("/api/modules/:moduleId", requireModule, asyncRoute(async (req, res) => {
   const month = String(req.query.month || "");
@@ -738,22 +821,24 @@ app.delete("/api/masters/:category/:id", asyncRoute(async (req, res) => {
 app.get("/api/reports", asyncRoute(async (req, res) => {
   const month = String(req.query.month || today().slice(0, 7));
   if (!validMonth(month)) return res.status(400).json({ error: "El mes debe tener el formato AAAA-MM." });
-  const ids = req.query.module ? [String(req.query.module)] : MODULES.map(([id]) => id);
+  const ids = req.query.module ? [String(req.query.module)] : allowedPrograms(req).map(({ id }) => id);
   if (ids.some((id) => !moduleIds.has(id))) return res.status(400).json({ error: "Programa no encontrado." });
+  if (ids.some((id) => !req.moduleIds.has(id))) return denyModule(res);
   res.json(await makeReport(ids, month, req.query.history === "1"));
 }));
 
-app.get("/api/trace", asyncRoute(async (req, res) => {
+app.get("/api/trace", requireModuleAccess("traz"), asyncRoute(async (req, res) => {
   const lot = String(req.query.lot || "").trim().toLocaleLowerCase();
   if (!lot) return res.json({ lot: "", results: [] });
+  const permittedIds = allowedPrograms(req).map(({ id }) => id);
   const [records, formats] = await Promise.all([
-    sequelize.query(traceRecordsSql(), { bind: { lot }, model: Record, mapToModel: true }),
-    Format.findAll({ attributes: ["id", "moduleId", "name"] }),
+    sequelize.query(traceRecordsSql(), { bind: { lot, moduleIds: permittedIds }, model: Record, mapToModel: true }),
+    Format.findAll({ where: { moduleId: { [Op.in]: permittedIds } }, attributes: ["id", "moduleId", "name"] }),
   ]);
   const formatNames = new Map(formats.map((format) => [`${format.moduleId}:${format.id}`, format.name]));
   res.json({
     lot,
-    results: results.map((record) => ({
+    results: records.map((record) => ({
       ...record.toJSON(),
       formatName: formatNames.get(`${record.moduleId}:${record.fmt}`) || "(formato eliminado)",
       moduleName: MODULES.find(([id]) => id === record.moduleId)?.[1],
@@ -761,9 +846,9 @@ app.get("/api/trace", asyncRoute(async (req, res) => {
   });
 }));
 
-async function exportBackup(month) {
+async function exportBackup(req, month) {
   const programs = {};
-  for (const [moduleId] of MODULES) {
+  for (const { id: moduleId } of allowedPrograms(req)) {
     const data = await getProgram(moduleId, true);
     programs[moduleId] = {
       docs: data.documents.map((item) => item.toJSON()),
@@ -775,8 +860,9 @@ async function exportBackup(month) {
       acts: data.actions.map((item) => item.toJSON()),
     };
   }
-  const masterRows = await MasterItem.findAll();
-  const mae = Object.fromEntries(Object.keys(MASTER_CATEGORIES).map((category) => [
+  const categories = req.moduleIds.has("mae") ? Object.keys(MASTER_CATEGORIES) : [];
+  const masterRows = categories.length ? await MasterItem.findAll() : [];
+  const mae = Object.fromEntries(categories.map((category) => [
     category, masterRows.filter((item) => item.category === category).map((item) => item.value),
   ]));
   return { mods: programs, mae, lastBackup: await getLastBackup() };
@@ -786,12 +872,18 @@ app.get("/api/backup", asyncRoute(async (req, res) => {
   const month = req.query.month ? String(req.query.month) : "";
   if (month && !validMonth(month)) return res.status(400).json({ error: "El mes debe tener el formato AAAA-MM." });
   await AppSetting.upsert({ key: "lastBackup", value: today() });
-  const backup = await exportBackup(month);
+  const backup = await exportBackup(req, month);
   backup.lastBackup = today();
   res.json(backup);
 }));
 
-app.use((error, _req, res, _next) => {
+app.use((error, req, res, _next) => {
+  if (error.name === "SequelizeForeignKeyConstraintError" && error.index === "users_accessGroupId_fkey") {
+    const message = req.method === "DELETE"
+      ? "Reasigna las cuentas de este grupo antes de eliminarlo."
+      : "El grupo de acceso ya no existe.";
+    return res.status(409).json({ error: message });
+  }
   console.error(error);
   if (error.name === "SequelizeUniqueConstraintError") {
     return res.status(409).json({ error: "Ya existe un elemento con esos datos." });
@@ -810,7 +902,7 @@ async function start() {
     throw new Error("JWT_SECRET es obligatorio y debe tener al menos 32 bytes. Ejecuta npm run create-users para generar uno localmente.");
   }
   await sequelize.authenticate();
-  await sequelize.sync();
+  await syncDatabase();
   // Sequelize checks and creates model indexes in separate statements. During a
   // rolling deploy two instances can race between those operations, so payroll
   // indexes are created explicitly and idempotently after the tables exist.

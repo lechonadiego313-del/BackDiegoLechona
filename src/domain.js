@@ -186,5 +186,6 @@ export function traceRecordsSql() {
       FROM jsonb_each_text(r."vals") AS field(key, value)
       WHERE lower(field.value) = lower($lot)
     )
+    AND r."moduleId" = ANY($moduleIds::text[])
     ORDER BY r."date" ASC, r."createdAt" ASC`;
 }
