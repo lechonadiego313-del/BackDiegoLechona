@@ -81,6 +81,21 @@ export const Record = sequelize.define(
   { tableName: "records", timestamps: true },
 );
 
+export const RecordAttachment = sequelize.define(
+  "RecordAttachment",
+  {
+    id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+    recordId: { type: DataTypes.STRING(80), allowNull: false },
+    name: { type: DataTypes.STRING(255), allowNull: false },
+    mime: { type: DataTypes.STRING(120), allowNull: false },
+    data: { type: DataTypes.TEXT, allowNull: false },
+  },
+  { tableName: "record_attachments", timestamps: true, indexes: [{ fields: ["recordId"] }] },
+);
+
+Record.hasMany(RecordAttachment, { as: "attachments", foreignKey: "recordId", onDelete: "CASCADE" });
+RecordAttachment.belongsTo(Record, { as: "record", foreignKey: "recordId" });
+
 export const Schedule = sequelize.define(
   "Schedule",
   {
@@ -185,12 +200,17 @@ export const User = sequelize.define(
 User.belongsTo(AccessGroup, { as: "accessGroup", foreignKey: "accessGroupId", onDelete: "RESTRICT" });
 
 export async function syncDatabase() {
-  await sequelize.sync();
-  await sequelize.query('ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "accessGroupId" UUID REFERENCES "access_groups" ("id") ON DELETE RESTRICT');
-  await sequelize.query('ALTER TABLE "payroll_employees" ADD COLUMN IF NOT EXISTS "masterItemId" UUID REFERENCES "master_items" ("id") ON DELETE RESTRICT');
-  await sequelize.query('CREATE UNIQUE INDEX IF NOT EXISTS "payroll_employees_master_item" ON "payroll_employees" ("masterItemId")');
-  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_applied_on" ON "payroll_movements" ("appliedOn", "employeeId") WHERE "voidedAt" IS NULL');
-  await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_dates" ON "payroll_movements" ("startDate", "endDate")');
+  // Render can briefly overlap two instances during a deploy. Serialize schema
+  // initialization in PostgreSQL so both processes cannot CREATE the same type.
+  await sequelize.transaction(async (transaction) => {
+    await sequelize.query("SELECT pg_advisory_xact_lock(1279345221)", { transaction });
+    await sequelize.sync({ transaction });
+    await sequelize.query('ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "accessGroupId" UUID REFERENCES "access_groups" ("id") ON DELETE RESTRICT', { transaction });
+    await sequelize.query('ALTER TABLE "payroll_employees" ADD COLUMN IF NOT EXISTS "masterItemId" UUID REFERENCES "master_items" ("id") ON DELETE RESTRICT', { transaction });
+    await sequelize.query('CREATE UNIQUE INDEX IF NOT EXISTS "payroll_employees_master_item" ON "payroll_employees" ("masterItemId")', { transaction });
+    await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_applied_on" ON "payroll_movements" ("appliedOn", "employeeId") WHERE "voidedAt" IS NULL', { transaction });
+    await sequelize.query('CREATE INDEX IF NOT EXISTS "payroll_movements_dates" ON "payroll_movements" ("startDate", "endDate")', { transaction });
+  });
 }
 
 export const PayrollEmployee = sequelize.define("PayrollEmployee", {

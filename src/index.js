@@ -3,7 +3,7 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import { rateLimit } from "express-rate-limit";
 import { Op } from "sequelize";
-import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
+import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, RecordAttachment, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
 import { accessGroupInclude, authenticate, denyModule, publicUser, requireModuleAccess, requireRoles, signAccessToken } from "./auth.js";
 import { ACCESS_MODULES, publicAccessGroup, validateAccessGroup } from "./module-access.js";
 import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } from "./modules.js";
@@ -18,6 +18,7 @@ const moduleIds = new Set(MODULES.map(([id]) => id));
 const scheduleIntervals = new Set(["Única", "1", "7", "15", "30", "90", "180", "365"]);
 const userRoles = new Set(["super", "user_admin", "user"]);
 const manageUsers = requireRoles("super", "user_admin");
+const manageSavedData = requireRoles("super", "user_admin");
 const masterCategoryByField = {
   producto: "productos", area: "areas", punto: "puntos", proveedor: "proveedores",
   cliente: "clientes", equipo: "equipos", responsable: "personal", superficie: "superficies",
@@ -51,6 +52,18 @@ function validatedPdf(raw, required = false) {
   return { error: "", value: { name, mime, data } };
 }
 
+function validatedPdfs(raw) {
+  if (raw == null) return { error: "", value: [] };
+  if (!Array.isArray(raw) || raw.length > 10) return { error: "Puedes adjuntar máximo 10 archivos PDF por registro." };
+  const files = [];
+  for (const attachment of raw) {
+    const checked = validatedPdf(attachment, true);
+    if (checked.error) return checked;
+    files.push(checked.value);
+  }
+  return { error: "", value: files };
+}
+
 const allowedOrigins = (process.env.CORS_ORIGIN || "https://prueba-d-lechonaxdxd.vercel.app,http://localhost:5173,http://127.0.0.1:5173")
   .split(",")
   .map((origin) => origin.trim())
@@ -74,7 +87,7 @@ app.use((req, res, next) => {
   };
   next();
 });
-app.use(express.json({ limit: "20mb" }));
+app.use(express.json({ limit: "25mb" }));
 
 function requireModule(req, res, next) {
   if (!moduleIds.has(req.params.moduleId)) return res.status(404).json({ error: "Programa no encontrado." });
@@ -113,7 +126,12 @@ async function getProgram(moduleId, includeDocumentData = false, recordMonth = "
     Document.findAll(documentQuery),
     Format.findAll({ where: { moduleId }, order: [["createdAt", "ASC"]] }),
     includeRecords
-      ? Record.findAll({ where: recordWhere, order: [["date", "DESC"], ["createdAt", "DESC"]] })
+      ? Record.findAll({
+        where: recordWhere,
+        attributes: { exclude: ["attachmentData"] },
+        include: [{ model: RecordAttachment, as: "attachments", attributes: ["id", "name", "mime", "createdAt"] }],
+        order: [["date", "DESC"], ["createdAt", "DESC"]],
+      })
       : Promise.resolve([]),
     Schedule.findAll({ where: { moduleId }, order: [["date", "ASC"]] }),
     CorrectiveAction.findAll({ where: { moduleId }, include: [{ model: ActionEvidence, as: "evidences", attributes: { exclude: ["data"] } }], order: [["createdAt", "DESC"]] }),
@@ -474,6 +492,7 @@ app.get("/api/modules/:moduleId/:resource", requireModule, asyncRoute(async (req
   if (req.params.resource === "actions") query.include = [{ model: ActionEvidence, as: "evidences", attributes: { exclude: ["data"] } }];
   if (req.params.resource === "records") {
     query.attributes = { exclude: ["attachmentData"] };
+    query.include = [{ model: RecordAttachment, as: "attachments", attributes: ["id", "name", "mime", "createdAt"] }];
     const month = String(req.query.month || "");
     if (month && !validMonth(month)) return res.status(400).json({ error: "El mes debe tener el formato AAAA-MM." });
     if (month) {
@@ -524,7 +543,7 @@ app.post("/api/modules/:moduleId/documents", requireModule, requireBodyObject, a
   res.status(201).json(savedDocument);
 }));
 
-app.delete("/api/modules/:moduleId/documents/:id", requireModule, asyncRoute(async (req, res) => {
+app.delete("/api/modules/:moduleId/documents/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const count = await Document.destroy({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!count) return res.status(404).json({ error: "Documento no encontrado." });
   res.status(204).end();
@@ -539,7 +558,7 @@ app.post("/api/modules/:moduleId/formats", requireModule, requireBodyObject, asy
   res.status(201).json(format);
 }));
 
-app.put("/api/modules/:moduleId/formats/:id", requireModule, requireBodyObject, asyncRoute(async (req, res) => {
+app.put("/api/modules/:moduleId/formats/:id", requireModule, manageSavedData, requireBodyObject, asyncRoute(async (req, res) => {
   const format = await Format.findOne({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!format) return res.status(404).json({ error: "Formato no encontrado." });
   const { name, freq, fields, config = {} } = req.body;
@@ -550,14 +569,14 @@ app.put("/api/modules/:moduleId/formats/:id", requireModule, requireBodyObject, 
   res.json(format);
 }));
 
-app.delete("/api/modules/:moduleId/formats/:id", requireModule, asyncRoute(async (req, res) => {
+app.delete("/api/modules/:moduleId/formats/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const count = await Format.destroy({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!count) return res.status(404).json({ error: "Formato no encontrado." });
   res.status(204).end();
 }));
 
 app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asyncRoute(async (req, res) => {
-  const { fmt, date, resp = "", obs = "", vals = {}, times = {}, attachment = null } = req.body;
+  const { fmt, date, resp = "", obs = "", vals = {}, times = {}, attachment = null, attachments = null } = req.body;
   if (!fmt || !date || !vals || typeof vals !== "object" || Array.isArray(vals)) {
     return res.status(400).json({ error: "Formato, fecha y valores del registro son obligatorios." });
   }
@@ -568,9 +587,9 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
   }
   const format = await Format.findOne({ where: { id: fmt, moduleId: req.params.moduleId } });
   if (!format) return res.status(400).json({ error: "El formato indicado no existe en este programa." });
-  if (attachment && !format.config?.allowAttachment) return res.status(400).json({ error: "Este formato no admite adjuntos." });
-  const checkedAttachment = validatedPdf(attachment);
-  if (checkedAttachment.error) return res.status(400).json({ error: checkedAttachment.error });
+  if ((attachment || attachments?.length) && !format.config?.allowAttachment) return res.status(400).json({ error: "Este formato no admite adjuntos." });
+  const checkedAttachments = validatedPdfs(attachments ?? (attachment ? [attachment] : []));
+  if (checkedAttachments.error) return res.status(400).json({ error: checkedAttachments.error });
   const timeValidationError = validateRecordTimes(format, times);
   if (timeValidationError) return res.status(400).json({ error: timeValidationError });
   const bulkValidationError = validateBulkValues(format, vals);
@@ -617,10 +636,13 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
   const result = await sequelize.transaction(async (transaction) => {
     const record = await Record.create({
       moduleId: req.params.moduleId, fmt, date, resp, obs, vals, times, devs,
-      attachmentName: checkedAttachment.value?.name || null,
-      attachmentMime: checkedAttachment.value?.mime || null,
-      attachmentData: checkedAttachment.value?.data || null,
+      attachmentName: checkedAttachments.value[0]?.name || null,
+      attachmentMime: checkedAttachments.value[0]?.mime || null,
+      attachmentData: checkedAttachments.value[0]?.data || null,
     }, { transaction });
+    const savedAttachments = await Promise.all(checkedAttachments.value.map((file) => RecordAttachment.create({
+      recordId: record.id, name: file.name, mime: file.mime, data: file.data,
+    }, { transaction })));
     let action = null;
     if (devs.length) {
       action = await CorrectiveAction.create({
@@ -633,7 +655,7 @@ app.post("/api/modules/:moduleId/records", requireModule, requireBodyObject, asy
         rec: record.id,
       }, { transaction });
     }
-    return { record, action };
+    return { record, attachments: savedAttachments.map(({ id, name, mime, createdAt }) => ({ id, name, mime, createdAt })), action };
   });
   res.status(201).json(result);
 }));
@@ -644,7 +666,15 @@ app.get("/api/modules/:moduleId/records/:id/attachment", requireModule, asyncRou
   res.json({ name: record.attachmentName, mime: record.attachmentMime, data: record.attachmentData });
 }));
 
-app.delete("/api/modules/:moduleId/records/:id", requireModule, asyncRoute(async (req, res) => {
+app.get("/api/modules/:moduleId/records/:recordId/attachments/:id", requireModule, asyncRoute(async (req, res) => {
+  const record = await Record.findOne({ where: { id: req.params.recordId, moduleId: req.params.moduleId }, attributes: ["id"] });
+  if (!record) return res.status(404).json({ error: "Registro no encontrado." });
+  const file = await RecordAttachment.findOne({ where: { id: req.params.id, recordId: record.id } });
+  if (!file) return res.status(404).json({ error: "Adjunto no encontrado." });
+  res.json({ name: file.name, mime: file.mime, data: file.data });
+}));
+
+app.delete("/api/modules/:moduleId/records/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const count = await Record.destroy({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!count) return res.status(404).json({ error: "Registro no encontrado." });
   res.status(204).end();
@@ -657,7 +687,7 @@ app.post("/api/modules/:moduleId/schedules", requireModule, requireBodyObject, a
   res.status(201).json(await Schedule.create({ moduleId: req.params.moduleId, name: String(name).trim(), date, rep, resp }));
 }));
 
-app.post("/api/modules/:moduleId/schedules/:id/complete", requireModule, asyncRoute(async (req, res) => {
+app.post("/api/modules/:moduleId/schedules/:id/complete", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const result = await sequelize.transaction(async (transaction) => {
     const schedule = await Schedule.findOne({ where: { id: req.params.id, moduleId: req.params.moduleId }, transaction });
     if (!schedule) return null;
@@ -680,7 +710,7 @@ app.post("/api/modules/:moduleId/schedules/:id/complete", requireModule, asyncRo
   res.json(result);
 }));
 
-app.delete("/api/modules/:moduleId/schedules/:id", requireModule, asyncRoute(async (req, res) => {
+app.delete("/api/modules/:moduleId/schedules/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const count = await Schedule.destroy({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!count) return res.status(404).json({ error: "Actividad no encontrada." });
   res.status(204).end();
@@ -694,7 +724,7 @@ app.post("/api/modules/:moduleId/actions", requireModule, requireBodyObject, asy
   }));
 }));
 
-app.post("/api/modules/:moduleId/actions/:id/close", requireModule, requireBodyObject, asyncRoute(async (req, res) => {
+app.post("/api/modules/:moduleId/actions/:id/close", requireModule, manageSavedData, requireBodyObject, asyncRoute(async (req, res) => {
   const action = await CorrectiveAction.findOne({ where: { id: req.params.id, moduleId: req.params.moduleId, e: "Abierta" } });
   if (!action) return res.status(404).json({ error: "Acción abierta no encontrada." });
   const detail = String(req.body.cierre || "").trim();
@@ -707,7 +737,7 @@ app.post("/api/modules/:moduleId/actions/:id/close", requireModule, requireBodyO
   res.json(action);
 }));
 
-app.put("/api/modules/:moduleId/actions/:id", requireModule, requireBodyObject, asyncRoute(async (req, res) => {
+app.put("/api/modules/:moduleId/actions/:id", requireModule, manageSavedData, requireBodyObject, asyncRoute(async (req, res) => {
   const action = await CorrectiveAction.findOne({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!action) return res.status(404).json({ error: "Acción correctiva no encontrada." });
   const next = {
@@ -767,7 +797,7 @@ app.get("/api/modules/:moduleId/actions/:actionId/evidences/:id", requireModule,
   res.json(evidence);
 }));
 
-app.delete("/api/modules/:moduleId/actions/:actionId/evidences/:id", requireModule, asyncRoute(async (req, res) => {
+app.delete("/api/modules/:moduleId/actions/:actionId/evidences/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const action = await CorrectiveAction.findOne({ where: { id: req.params.actionId, moduleId: req.params.moduleId } });
   if (!action) return res.status(404).json({ error: "Acción correctiva no encontrada." });
   const count = await ActionEvidence.destroy({ where: { id: req.params.id, actionId: action.id } });
@@ -775,7 +805,7 @@ app.delete("/api/modules/:moduleId/actions/:actionId/evidences/:id", requireModu
   res.status(204).end();
 }));
 
-app.delete("/api/modules/:moduleId/actions/:id", requireModule, asyncRoute(async (req, res) => {
+app.delete("/api/modules/:moduleId/actions/:id", requireModule, manageSavedData, asyncRoute(async (req, res) => {
   const count = await CorrectiveAction.destroy({ where: { id: req.params.id, moduleId: req.params.moduleId } });
   if (!count) return res.status(404).json({ error: "Acción no encontrada." });
   res.status(204).end();
@@ -803,7 +833,7 @@ app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res
   res.status(created ? 201 : 200).json(item);
 }));
 
-app.put("/api/masters/:category/:id", requireBodyObject, asyncRoute(async (req, res) => {
+app.put("/api/masters/:category/:id", manageSavedData, requireBodyObject, asyncRoute(async (req, res) => {
   if (!new Set(["equipos", "proveedores", "productos"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
   const item = await MasterItem.findOne({ where: { id: req.params.id, category: req.params.category } });
   if (!item) return res.status(404).json({ error: "Elemento maestro no encontrado." });
@@ -814,7 +844,7 @@ app.put("/api/masters/:category/:id", requireBodyObject, asyncRoute(async (req, 
   res.json(item);
 }));
 
-app.delete("/api/masters/:category/:id", asyncRoute(async (req, res) => {
+app.delete("/api/masters/:category/:id", manageSavedData, asyncRoute(async (req, res) => {
   if (!Object.hasOwn(MASTER_CATEGORIES, req.params.category)) return res.status(404).json({ error: "Tipo de maestro no encontrado." });
   const count = await MasterItem.destroy({ where: { id: req.params.id, category: req.params.category } });
   if (!count) return res.status(404).json({ error: "Elemento maestro no encontrado." });
