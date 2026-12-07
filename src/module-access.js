@@ -51,6 +51,8 @@ export function effectivePermissions(user) {
   return { moduleIds, payrollSectionIds };
 }
 
+export const canManageSavedData = (user) => ["super", "user_admin"].includes(user?.role);
+
 export function validateAccessGroup(body) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 100) return { error: "El nombre del grupo debe tener entre 1 y 100 caracteres." };

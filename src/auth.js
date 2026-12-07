@@ -60,6 +60,8 @@ export function requireRoles(...roles) {
   };
 }
 
+export const canManageSavedData = (user) => ["super", "user_admin"].includes(user?.role);
+
 export function denyModule(res) {
   return res.status(403).json({ code: "MODULE_ACCESS_DENIED", error: "No tienes acceso a este módulo." });
 }

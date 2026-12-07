@@ -163,6 +163,34 @@ export const MasterItem = sequelize.define(
   },
 );
 
+export const SupplierDocument = sequelize.define("SupplierDocument", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  supplierId: { type: DataTypes.UUID, allowNull: false },
+  type: { type: DataTypes.STRING(80), allowNull: false },
+  fileName: { type: DataTypes.STRING(255), allowNull: false },
+  mimeType: { type: DataTypes.STRING(120), allowNull: false },
+  data: { type: DataTypes.TEXT, allowNull: false },
+  validUntil: { type: DataTypes.DATEONLY, allowNull: true },
+  notes: { type: DataTypes.STRING(500), allowNull: false, defaultValue: "" },
+  createdBy: { type: DataTypes.UUID, allowNull: false },
+}, { tableName: "supplier_documents", timestamps: true, indexes: [{ fields: ["supplierId", "type"] }] });
+
+export const SupplierEvent = sequelize.define("SupplierEvent", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  supplierId: { type: DataTypes.UUID, allowNull: false },
+  kind: { type: DataTypes.STRING(40), allowNull: false },
+  date: { type: DataTypes.DATEONLY, allowNull: false },
+  description: { type: DataTypes.TEXT, allowNull: false },
+  scheduleId: { type: DataTypes.STRING(80), allowNull: true },
+  snapshot: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
+  createdBy: { type: DataTypes.UUID, allowNull: false },
+}, { tableName: "supplier_events", timestamps: true, indexes: [{ fields: ["supplierId", "date"] }] });
+
+MasterItem.hasMany(SupplierDocument, { as: "supplierDocuments", foreignKey: "supplierId", onDelete: "RESTRICT" });
+SupplierDocument.belongsTo(MasterItem, { as: "supplier", foreignKey: "supplierId" });
+MasterItem.hasMany(SupplierEvent, { as: "supplierEvents", foreignKey: "supplierId", onDelete: "RESTRICT" });
+SupplierEvent.belongsTo(MasterItem, { as: "supplier", foreignKey: "supplierId" });
+
 export const AppSetting = sequelize.define(
   "AppSetting",
   {
@@ -189,7 +217,7 @@ export const User = sequelize.define(
       type: DataTypes.STRING(30),
       allowNull: false,
       defaultValue: "user",
-      validate: { isIn: [["super", "user_admin", "user"]] },
+      validate: { isIn: [["super", "user_admin", "quality", "user"]] },
     },
     active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     lastLoginAt: { type: DataTypes.DATE, allowNull: true },

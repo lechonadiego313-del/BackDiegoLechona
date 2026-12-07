@@ -3,22 +3,25 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import { rateLimit } from "express-rate-limit";
 import { Op } from "sequelize";
-import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, RecordAttachment, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User } from "./database.js";
+import { sequelize, syncDatabase, AccessGroup, Document, Format, Record, RecordAttachment, Schedule, CorrectiveAction, ActionEvidence, MasterItem, AppSetting, User, PayrollEmployee, SupplierDocument, SupplierEvent } from "./database.js";
 import { accessGroupInclude, authenticate, denyModule, publicUser, requireModuleAccess, requireRoles, signAccessToken } from "./auth.js";
-import { ACCESS_MODULES, publicAccessGroup, validateAccessGroup } from "./module-access.js";
+import { ACCESS_MODULES, canManageSavedData, publicAccessGroup, validateAccessGroup } from "./module-access.js";
 import { DEFAULT_FORMATS, inferredFormatConfig, MASTER_CATEGORIES, MODULES } from "./modules.js";
 import { evaluateBulkRecord, evaluateRecord, parsePagination, recordDateMatchesMonth, traceRecordsSql, validMonth, validateBulkValues, validateFormat, validateRecordTimes, validateRecordValues } from "./domain.js";
 import dispatchRoutes from "./dispatch-routes.js";
 import payrollRoutes from "./payroll-routes.js";
 import { personnelDirectory } from "./personnel-directory.js";
+import { validateSupplierDocument, validateSupplierEvent } from "./supplier-domain.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const moduleIds = new Set(MODULES.map(([id]) => id));
 const scheduleIntervals = new Set(["Única", "1", "7", "15", "30", "90", "180", "365"]);
-const userRoles = new Set(["super", "user_admin", "user"]);
+const userRoles = new Set(["super", "user_admin", "quality", "user"]);
 const manageUsers = requireRoles("super", "user_admin");
-const manageSavedData = requireRoles("super", "user_admin");
+const manageSavedData = (req, res, next) => canManageSavedData(req.user)
+  ? next()
+  : res.status(403).json({ error: "Solo un administrador puede modificar información ya guardada." });
 const masterCategoryByField = {
   producto: "productos", area: "areas", punto: "puntos", proveedor: "proveedores",
   cliente: "clientes", equipo: "equipos", responsable: "personal", superficie: "superficies",
@@ -178,6 +181,27 @@ function validateSupplierConfig(rawConfig) {
   return { error: "", value };
 }
 
+function validatePersonnelConfig(value, rawConfig) {
+  const source = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig) ? rawConfig : {};
+  const name = String(value || "").trim();
+  const document = String(source.document || "").trim();
+  const salaryText = String(source.salary ?? "").trim();
+  const salary = Number(salaryText);
+  const shiftStart = String(source.shiftStart || "").trim();
+  if (!name || name.length > 160 || !document || document.length > 30) return { error: "Ingresa el nombre completo y una cédula válida." };
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(salaryText) || salary <= 0) return { error: "El sueldo debe ser mayor que cero y tener hasta dos decimales." };
+  if (shiftStart && !/^([01]\d|2[0-3]):[0-5]\d$/.test(shiftStart)) return { error: "La hora de turno no es válida." };
+  if (source.hireDate && !recordDateMatchesMonth(source.hireDate, String(source.hireDate).slice(0, 7))) return { error: "La fecha de ingreso no es válida." };
+  return { error: "", value: {
+    document: document.slice(0, 30), name: name.slice(0, 160),
+    phone: String(source.phone || "").trim().slice(0, 30), position: String(source.cargo || "").trim().slice(0, 120),
+    hireDate: source.hireDate || null, shiftStart, salary,
+    transportAllowance: source.transportAllowance !== false, active: source.active !== false,
+  } };
+}
+
+const personnelHistory = (text, user) => ({ at: new Date().toISOString(), text, by: user.name || user.username });
+
 async function makeReport(ids, month, historical = false) {
   const now = today();
   const alerts = [];
@@ -188,7 +212,8 @@ async function makeReport(ids, month, historical = false) {
   const [records, formats, actions, schedules, documents] = await Promise.all([
     Record.findAll({
       where: { moduleId: { [Op.in]: ids }, ...(historical ? {} : { date: { [Op.gte]: `${month}-01`, [Op.lt]: nextMonth } }) },
-      attributes: ["id", "moduleId", "fmt", "date", "resp", "vals", "times", "devs", "obs"],
+      attributes: ["id", "moduleId", "fmt", "date", "resp", "vals", "times", "devs", "obs", "attachmentName"],
+      include: [{ model: RecordAttachment, as: "attachments", attributes: ["id", "name", "mime", "createdAt"] }],
     }),
     Format.findAll({ where: { moduleId: { [Op.in]: ids } }, attributes: ["id", "moduleId", "name"] }),
     CorrectiveAction.findAll({
@@ -214,6 +239,7 @@ async function makeReport(ids, month, historical = false) {
   records.forEach((record) => {
     const moduleName = moduleNames.get(record.moduleId);
     rows.push({
+      id: record.id,
       moduleId: record.moduleId,
       moduleName,
       formatId: record.fmt,
@@ -224,6 +250,8 @@ async function makeReport(ids, month, historical = false) {
       times: record.times,
       deviations: record.devs,
       observations: record.obs,
+      attachmentName: record.attachmentName,
+      attachments: record.attachments || [],
     });
   });
   actions.forEach((action) => {
@@ -314,7 +342,7 @@ app.delete("/api/auth/access-groups/:id", asyncRoute(async (req, res) => {
 }));
 
 async function requestedAccessGroup(role, id) {
-  if (role !== "user" || id == null || id === "") return { accessGroupId: null };
+  if (!["user", "quality"].includes(role) || id == null || id === "") return { accessGroupId: null };
   if (typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
     return { error: "Selecciona un grupo de acceso válido." };
   }
@@ -343,7 +371,7 @@ app.post("/api/auth/users", requireBodyObject, asyncRoute(async (req, res) => {
   if (!name || name.length > 120) return res.status(400).json({ error: "El nombre es obligatorio y no puede superar 120 caracteres." });
   if (password.length < 12) return res.status(400).json({ error: "La contraseña debe tener al menos 12 caracteres." });
   if (!userRoles.has(role)) return res.status(400).json({ error: "El rol indicado no es válido." });
-  if (req.user.role !== "super" && role !== "user") {
+  if (req.user.role !== "super" && !["user", "quality"].includes(role)) {
     return res.status(403).json({ error: "Solo el super administrador puede crear administradores." });
   }
 
@@ -366,7 +394,7 @@ app.patch("/api/auth/users/:id/status", requireBodyObject, asyncRoute(async (req
   if (user.id === req.user.id && !req.body.active) {
     return res.status(400).json({ error: "No puedes desactivar tu propia cuenta." });
   }
-  if (req.user.role !== "super" && user.role !== "user") {
+  if (req.user.role !== "super" && !["user", "quality"].includes(user.role)) {
     return res.status(403).json({ error: "Solo el super administrador puede modificar cuentas administrativas." });
   }
   if (!req.body.active && user.role === "super") {
@@ -381,14 +409,14 @@ app.patch("/api/auth/users/:id/status", requireBodyObject, asyncRoute(async (req
 app.put("/api/auth/users/:id", requireBodyObject, asyncRoute(async (req, res) => {
   const user = await User.findByPk(req.params.id);
   if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
-  if (req.user.role !== "super" && user.role !== "user") return res.status(403).json({ error: "Solo el super administrador puede editar cuentas administrativas." });
+  if (req.user.role !== "super" && !["user", "quality"].includes(user.role)) return res.status(403).json({ error: "Solo el super administrador puede editar cuentas administrativas." });
   const name = String(req.body.name || "").trim();
   const username = String(req.body.username || "").trim().toLocaleLowerCase("en-US");
   const role = String(req.body.role || user.role);
   const password = String(req.body.password || "");
   if (!/^[a-z0-9._-]{3,50}$/.test(username)) return res.status(400).json({ error: "El usuario no es válido." });
   if (!name || name.length > 120) return res.status(400).json({ error: "El nombre es obligatorio y no puede superar 120 caracteres." });
-  if (!userRoles.has(role) || (req.user.role !== "super" && role !== "user")) return res.status(403).json({ error: "No puedes asignar ese rol." });
+  if (!userRoles.has(role) || (req.user.role !== "super" && !["user", "quality"].includes(role))) return res.status(403).json({ error: "No puedes asignar ese rol." });
   if (password && password.length < 12) return res.status(400).json({ error: "La nueva contraseña debe tener al menos 12 caracteres." });
   if (user.role === "super" && role !== "super" && await User.count({ where: { role: "super" } }) <= 1) return res.status(409).json({ error: "No se puede cambiar el rol del último super administrador." });
   if (user.id === req.user.id && role !== user.role) return res.status(400).json({ error: "Pide a otro super administrador que cambie tu rol." });
@@ -406,7 +434,7 @@ app.delete("/api/auth/users/:id", asyncRoute(async (req, res) => {
   const user = await User.findByPk(req.params.id);
   if (!user) return res.status(404).json({ error: "Usuario no encontrado." });
   if (user.id === req.user.id) return res.status(400).json({ error: "No puedes eliminar tu propia cuenta." });
-  if (req.user.role !== "super" && user.role !== "user") return res.status(403).json({ error: "Solo el super administrador puede eliminar cuentas administrativas." });
+  if (req.user.role !== "super" && !["user", "quality"].includes(user.role)) return res.status(403).json({ error: "Solo el super administrador puede eliminar cuentas administrativas." });
   if (user.role === "super" && await User.count({ where: { role: "super" } }) <= 1) return res.status(409).json({ error: "No se puede eliminar el último super administrador." });
   await user.destroy();
   res.status(204).end();
@@ -821,10 +849,19 @@ app.get("/api/masters", asyncRoute(async (_req, res) => {
 
 app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res) => {
   const { category } = req.params;
-  if (category === "personal") return res.status(409).json({ error: "Crea la ficha completa desde Maestros · Personal." });
   const value = String(req.body.value || "").trim();
   if (!Object.hasOwn(MASTER_CATEGORIES, category)) return res.status(404).json({ error: "Tipo de maestro no encontrado." });
   if (!value) return res.status(400).json({ error: "El valor es obligatorio." });
+  if (category === "personal") {
+    const parsed = validatePersonnelConfig(value, req.body.config);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const result = await sequelize.transaction(async (transaction) => {
+      const item = await MasterItem.create({ category, value: parsed.value.name, config: { cargo: parsed.value.position } }, { transaction });
+      const employee = await PayrollEmployee.create({ ...parsed.value, masterItemId: item.id, history: [personnelHistory("Persona creada desde Maestros", req.user)] }, { transaction });
+      return { ...item.toJSON(), config: { ...req.body.config, employeeId: employee.id } };
+    });
+    return res.status(201).json(result);
+  }
   const productSheet = category === "productos" ? validatedPdf(req.body.config?.technicalSheet) : null;
   if (productSheet?.error) return res.status(400).json({ error: productSheet.error });
   const config = category === "equipos" ? validateEquipmentConfig(req.body.config) : category === "proveedores" ? validateSupplierConfig(req.body.config) : category === "productos" ? { error: "", value: { technicalSheet: productSheet.value } } : { error: "", value: {} };
@@ -834,14 +871,78 @@ app.post("/api/masters/:category", requireBodyObject, asyncRoute(async (req, res
 }));
 
 app.put("/api/masters/:category/:id", manageSavedData, requireBodyObject, asyncRoute(async (req, res) => {
-  if (!new Set(["equipos", "proveedores", "productos"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
+  if (!new Set(["equipos", "proveedores", "productos", "personal"]).has(req.params.category)) return res.status(400).json({ error: "Este maestro no admite configuración." });
   const item = await MasterItem.findOne({ where: { id: req.params.id, category: req.params.category } });
   if (!item) return res.status(404).json({ error: "Elemento maestro no encontrado." });
+  if (req.params.category === "personal") {
+    const parsed = validatePersonnelConfig(req.body.value || item.value, req.body.config);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const employee = await sequelize.transaction(async (transaction) => {
+      const current = await PayrollEmployee.findOne({ where: { masterItemId: item.id }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!current) return null;
+      const { document: _document, ...changes } = parsed.value;
+      await item.update({ value: changes.name, config: { cargo: changes.position } }, { transaction });
+      return current.update({ ...changes, history: [...current.history, personnelHistory("Ficha actualizada desde Maestros", req.user)] }, { transaction });
+    });
+    if (!employee) return res.status(409).json({ error: "La persona aún no está vinculada con Nómina." });
+    return res.json({ ...item.toJSON(), value: employee.name, config: { ...req.body.config, employeeId: employee.id, document: employee.document } });
+  }
   const productSheet = req.params.category === "productos" ? validatedPdf(req.body.config?.technicalSheet) : null;
   const config = req.params.category === "equipos" ? validateEquipmentConfig(req.body.config) : req.params.category === "proveedores" ? validateSupplierConfig(req.body.config) : productSheet?.error ? productSheet : { error: "", value: { technicalSheet: productSheet.value } };
   if (config.error) return res.status(400).json({ error: config.error });
+  if (req.params.category === "proveedores" && JSON.stringify(item.config) !== JSON.stringify(config.value)) {
+    await SupplierEvent.create({ supplierId: item.id, kind: "Actualización anual", date: today(), description: "Actualización de datos de identificación, contacto o vigencias.", snapshot: item.config || {}, createdBy: req.user.id });
+  }
   await item.update({ config: config.value });
   res.json(item);
+}));
+
+app.get("/api/masters/proveedores/:id/profile", asyncRoute(async (req, res) => {
+  const supplier = await MasterItem.findOne({ where: { id: req.params.id, category: "proveedores" } });
+  if (!supplier) return res.status(404).json({ error: "Proveedor no encontrado." });
+  const [documents, events, schedules] = await Promise.all([
+    SupplierDocument.findAll({ where: { supplierId: supplier.id }, attributes: { exclude: ["data"] }, order: [["createdAt", "DESC"]] }),
+    SupplierEvent.findAll({ where: { supplierId: supplier.id }, order: [["date", "DESC"], ["createdAt", "DESC"]] }),
+    Schedule.findAll({ where: { moduleId: { [Op.in]: [...req.moduleIds] } }, attributes: ["id", "moduleId", "name", "date", "ok"], order: [["date", "DESC"]], limit: 200 }),
+  ]);
+  res.json({ supplier, documents, events, schedules });
+}));
+
+app.post("/api/masters/proveedores/:id/documents", requireBodyObject, asyncRoute(async (req, res) => {
+  const supplier = await MasterItem.findOne({ where: { id: req.params.id, category: "proveedores" }, attributes: ["id"] });
+  if (!supplier) return res.status(404).json({ error: "Proveedor no encontrado." });
+  const parsed = validateSupplierDocument(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const document = await SupplierDocument.create({ supplierId: supplier.id, ...parsed.value, createdBy: req.user.id });
+  const result = document.toJSON(); delete result.data;
+  res.status(201).json(result);
+}));
+
+app.get("/api/masters/proveedores/:supplierId/documents/:id", asyncRoute(async (req, res) => {
+  const document = await SupplierDocument.findOne({ where: { id: req.params.id, supplierId: req.params.supplierId } });
+  if (!document) return res.status(404).json({ error: "Documento no encontrado." });
+  res.json({ fileName: document.fileName, mimeType: document.mimeType, data: document.data });
+}));
+
+app.delete("/api/masters/proveedores/:supplierId/documents/:id", manageSavedData, asyncRoute(async (req, res) => {
+  const count = await SupplierDocument.destroy({ where: { id: req.params.id, supplierId: req.params.supplierId } });
+  if (!count) return res.status(404).json({ error: "Documento no encontrado." });
+  res.status(204).end();
+}));
+
+app.post("/api/masters/proveedores/:id/events", requireBodyObject, asyncRoute(async (req, res) => {
+  const supplier = await MasterItem.findOne({ where: { id: req.params.id, category: "proveedores" }, attributes: ["id"] });
+  if (!supplier) return res.status(404).json({ error: "Proveedor no encontrado." });
+  const parsed = validateSupplierEvent(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (parsed.value.scheduleId && !await Schedule.findByPk(parsed.value.scheduleId, { attributes: ["id"] })) return res.status(400).json({ error: "La actividad de cronograma indicada no existe." });
+  res.status(201).json(await SupplierEvent.create({ supplierId: supplier.id, ...parsed.value, snapshot: {}, createdBy: req.user.id }));
+}));
+
+app.delete("/api/masters/proveedores/:supplierId/events/:id", manageSavedData, asyncRoute(async (req, res) => {
+  const count = await SupplierEvent.destroy({ where: { id: req.params.id, supplierId: req.params.supplierId } });
+  if (!count) return res.status(404).json({ error: "Evento no encontrado." });
+  res.status(204).end();
 }));
 
 app.delete("/api/masters/:category/:id", manageSavedData, asyncRoute(async (req, res) => {
