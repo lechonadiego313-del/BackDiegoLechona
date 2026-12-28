@@ -275,7 +275,23 @@ export const AttendanceMark = sequelize.define("AttendanceMark", {
   id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
   type: { type: DataTypes.ENUM("E", "SA", "EA", "S"), allowNull: false }, markedAt: { type: DataTypes.DATE, allowNull: false },
   manual: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }, createdBy: { type: DataTypes.UUID, allowNull: true },
+  method: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "legacy" },
+  manualReason: { type: DataTypes.STRING(500), allowNull: true }, recognitionScore: { type: DataTypes.DECIMAL(7, 6), allowNull: true },
 }, { tableName: "attendance_marks", timestamps: true });
+
+export const BiometricTemplate = sequelize.define("BiometricTemplate", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
+  encryptedTemplate: { type: DataTypes.BLOB, allowNull: false }, iv: { type: DataTypes.BLOB, allowNull: false }, authTag: { type: DataTypes.BLOB, allowNull: false },
+  algorithm: { type: DataTypes.STRING(60), allowNull: false }, keyVersion: { type: DataTypes.STRING(30), allowNull: false }, active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  consentAt: { type: DataTypes.DATE, allowNull: false }, consentTextVersion: { type: DataTypes.STRING(20), allowNull: false }, createdBy: { type: DataTypes.UUID, allowNull: false },
+  retiredBy: { type: DataTypes.UUID, allowNull: true }, retiredAt: { type: DataTypes.DATE, allowNull: true }, retireReason: { type: DataTypes.STRING(500), allowNull: true },
+}, { tableName: "payroll_biometric_templates", timestamps: true });
+
+export const BiometricAudit = sequelize.define("BiometricAudit", {
+  id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, action: { type: DataTypes.STRING(40), allowNull: false },
+  employeeId: { type: DataTypes.UUID, allowNull: true }, templateId: { type: DataTypes.UUID, allowNull: true }, markId: { type: DataTypes.UUID, allowNull: true },
+  actorId: { type: DataTypes.UUID, allowNull: false }, reason: { type: DataTypes.STRING(500), allowNull: true }, metadata: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
+}, { tableName: "payroll_biometric_audit", timestamps: true });
 
 export const PayrollDeduction = sequelize.define("PayrollDeduction", {
   id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, employeeId: { type: DataTypes.UUID, allowNull: false },
@@ -291,6 +307,8 @@ export const LaborLetter = sequelize.define("LaborLetter", {
 
 PayrollEmployee.hasMany(AttendanceMark, { as: "marks", foreignKey: "employeeId" });
 AttendanceMark.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
+PayrollEmployee.hasMany(BiometricTemplate, { as: "biometricTemplates", foreignKey: "employeeId" });
+BiometricTemplate.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
 PayrollEmployee.hasMany(PayrollDeduction, { as: "deductions", foreignKey: "employeeId" });
 PayrollDeduction.belongsTo(PayrollEmployee, { as: "employee", foreignKey: "employeeId" });
 PayrollEmployee.hasMany(LaborLetter, { as: "letters", foreignKey: "employeeId" });

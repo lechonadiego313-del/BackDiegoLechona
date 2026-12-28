@@ -1,0 +1,49 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { parseTemplate } from "./biometric-domain.js";
+
+const script = fileURLToPath(new URL("./face-inference.py", import.meta.url));
+let running = 0;
+
+export async function extractTemplate(image) {
+  if (typeof image !== "string" || image.length > 220000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
+    throw Object.assign(new Error("Captura JPEG inválida o demasiado grande."), { status: 400 });
+  }
+  if (running >= 1) {
+    throw Object.assign(new Error("El lector está ocupado. Intenta nuevamente."), { status: 503 });
+  }
+  running += 1;
+  try {
+    return await new Promise((resolve, reject) => {
+      const { PATH, SystemRoot, WINDIR, TEMP, TMP } = process.env;
+      const env = Object.fromEntries(Object.entries({ PATH, SystemRoot, WINDIR, TEMP, TMP }).filter(([, value]) => value));
+      const child = execFile(process.env.BIOMETRIC_PYTHON || "python3", [script], {
+        timeout: 12000, maxBuffer: 16384, env: { ...env, OPENCV_IO_MAX_IMAGE_PIXELS: "409600" },
+      }, (error, stdout) => {
+        if (error?.code === 2) return reject(Object.assign(new Error("Captura inválida. Debe verse un solo rostro, de frente y cerca."), { status: 400 }));
+        if (!error) {
+          try {
+            const vector = parseTemplate(JSON.parse(stdout));
+            if (vector) return resolve(vector);
+          } catch { /* Invalid model output. */ }
+        }
+        reject(Object.assign(new Error("El motor facial no está disponible."), { status: 503 }));
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(Buffer.from(image, "base64"));
+    });
+  } finally {
+    running -= 1;
+  }
+}
+
+export function nearestTemplate(probe, candidates) {
+  const ranked = candidates.map(({ vector, ...candidate }) => ({
+    ...candidate, score: vector.reduce((sum, value, index) => sum + value * probe[index], 0),
+  })).sort((a, b) => b.score - a.score);
+  const [first, second] = ranked;
+  if (!first || first.score < 0.5 || (second && first.score - second.score < 0.05)) return null;
+  return first;
+}
+
+export const faceInference = { extractTemplate };

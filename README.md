@@ -2,6 +2,30 @@
 
 API REST para la aplicación de gestión de calidad e inocuidad. Usa Node.js, Express, Sequelize y PostgreSQL en Neon.
 
+## Asistencia biométrica web
+
+La cámara se abre en el navegador (HTTPS o localhost). Una marcación envía una captura JPEG y el enrolamiento envía tres. Render procesa las capturas en memoria con YuNet/SFace y compara con las plantillas allí. El tráfico de cada operación incluye las imágenes, por lo que se debe considerar conectividad, CPU y latencia al probar el servicio. Desactive la captura de cuerpos en cualquier proxy externo o sistema de observabilidad. La aplicación guarda solo vectores cifrados con AES-256-GCM. Las fotos, pantallas y capturas reproducidas siguen siendo un riesgo: no existe detección de vida fiable. Las plantillas de la versión web anterior requieren reenrolamiento.
+
+Configure el backend en Render como Web Service con runtime Docker y el `Dockerfile` del repositorio. Mantenga los modelos de `models/` en el contexto de compilación. El contenedor instala OpenCV y usa una sola inferencia simultánea por instancia. Valide memoria, arranque y latencia en staging antes de elegir el tamaño de instancia. Configure `DATABASE_URL`, `JWT_SECRET` y:
+
+- `BIOMETRIC_ENCRYPTION_KEY`: exactamente 32 bytes aleatorios codificados en Base64. No reutilice `JWT_SECRET`.
+- `BIOMETRIC_KEY_VERSION`: identificador no secreto, por ejemplo `v1`.
+- `CORS_ORIGIN`: lista separada por comas con el dominio HTTPS exacto de Vercel y, solo si se necesita, orígenes locales. No use `*` en producción.
+
+Conceda `Nómina > Marcar` a los lectores y `Nómina > Administrar biometría` únicamente al personal que enrola, reemplaza o retira plantillas. El enrolamiento exige aviso/autorización y verificación presencial documentada. Deben definirse con asesoría competente las bases legales, retención, atención de derechos e incidentes aplicables en Colombia; el software no garantiza cumplimiento normativo.
+
+### Migración y recuperación en Neon
+
+Use primero una rama de staging con el mismo esquema y un rol equivalente al de la API. En Windows CMD, desde el repositorio backend y con `DATABASE_URL` cargada en un entorno seguro:
+
+```cmd
+psql "%DATABASE_URL%" -X -v ON_ERROR_STOP=1 -f migrations/010_payroll_biometrics_up.sql
+```
+
+Antes de repetir en producción, genere un respaldo con la URL directa de Neon y `pg_dump --format=custom --file=nomina-pre-010.dump` usando una conexión suministrada por variables de entorno de PostgreSQL. Guarde el respaldo cifrado y la clave biométrica por separado. Verifique el archivo con `pg_restore --list nomina-pre-010.dump` y ensaye una restauración en una base aislada con `pg_restore --exit-on-error --no-owner --no-privileges --dbname="%RESTORE_DATABASE_URL%" nomina-pre-010.dump`. Compruebe conteos de empleados y marcaciones y verifique lectura y escritura con el rol de la aplicación. Use `\d+ public.payroll_biometric_templates`, `\d+ public.payroll_biometric_audit` y `\d+ public.attendance_marks` para revisar índices y restricciones.
+
+La reversión elimina plantillas, auditoría y columnas biométricas de marcación. Si necesita revertir el código, conserve la migración aplicada mientras decide cómo recuperar los datos. Ejecute el SQL de reversión solo tras verificar el respaldo. La migración no cambia triggers ni permisos.
+
 ## Control de salidas
 
 El módulo usa las tablas `dispatch_products`, `dispatch_presentations`, `dispatches` y `dispatch_items`. Antes de desplegar una versión que incluya el módulo:

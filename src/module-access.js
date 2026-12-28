@@ -2,6 +2,7 @@ import { MODULES } from "./modules.js";
 
 const PAYROLL_SECTIONS = [
   ["mark", "Marcar"],
+  ["biometric-admin", "Administrar biometría"],
   ["attendance", "Asistencia"],
   ["people", "Personal"],
   ["deductions", "Consumos y préstamos"],

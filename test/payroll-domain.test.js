@@ -2,6 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { attendanceDays, calculatePayroll, DEFAULT_PAYROLL_SETTINGS, expectedNextMark, nightHours, payrollDay, validateDateRange } from "../src/payroll-domain.js";
 
+test("attendance uses the first and last punches and leaves a lone punch open", () => {
+  const employee = { id: "e1" };
+  const date = "2026-12-28";
+  const start = new Date(`${date}T08:00:00-05:00`);
+  const middle = new Date(`${date}T12:30:00-05:00`);
+  const end = new Date(`${date}T17:05:00-05:00`);
+  const marks = [start, middle, end].map((markedAt, index) => ({ employeeId: employee.id, markedAt, type: index === 0 ? "E" : "S" }));
+  const [day] = attendanceDays(employee, marks, date, date);
+  assert.deepEqual(day.times, { E: +start, S: +end });
+  assert.equal(day.workedHours, 545 / 60);
+  assert.deepEqual(attendanceDays(employee, marks.slice(0, 1), date, date)[0].times, { E: +start });
+});
+
 import { validateMovement } from "../src/payroll-movement-domain.js";
 
 const employee = { id: "e1", salary: 1750905, transportAllowance: true, shiftStart: "08:00" };

@@ -38,6 +38,12 @@ export function attendanceDays(employee, marks, from, to, settings = DEFAULT_PAY
     .forEach((mark) => { const key = payrollDay(mark.markedAt); (grouped[key] ||= []).push(mark); });
   return Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b)).map(([date, rows]) => {
     const times = {}; rows.forEach((row) => { if (!times[row.type]) times[row.type] = new Date(row.markedAt).getTime(); });
+    const punches = rows.filter((row) => row.type === "E" || row.type === "S");
+    if (punches.length) {
+      times.E = new Date(punches[0].markedAt).getTime();
+      delete times.S;
+      if (punches.length > 1) times.S = new Date(punches.at(-1).markedAt).getTime();
+    }
     const alerts = []; let workedHours = null; let extraHours = 0; let nightExtraHours = 0; let regularNightHours = 0;
     if (times.E && times.S) {
       if (times.S <= times.E || (times.SA && times.EA && !(times.E <= times.SA && times.SA < times.EA && times.EA <= times.S))) {
