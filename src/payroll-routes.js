@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { Op } from "sequelize";
 import { denyModule, requireModuleAccess, requirePayrollSection } from "./auth.js";
-import { AppSetting, AttendanceMark, LaborLetter, MasterItem, PayrollDeduction, PayrollEmployee, PayrollMovement, sequelize } from "./database.js";
+import { AppSetting, AttendanceMark, BiometricAudit, BiometricTemplate, LaborLetter, MasterItem, PayrollDeduction, PayrollEmployee, PayrollMovement, sequelize } from "./database.js";
+import { BIOMETRIC_ALGORITHM, decryptTemplate, encryptTemplate, manualReason, parseTemplate, validateConsent } from "./biometric-domain.js";
 import { DEFAULT_PAYROLL_SETTINGS, expectedNextMark, isPayrollDate, MARK_TYPES, payrollDay } from "./payroll-domain.js";
 import { MOVEMENT_KINDS, validateMovement } from "./payroll-movement-domain.js";
 import { markRange, payrollCalculation, payrollMarks, payrollMovements, payrollSettings, personIdValid, readPayrollPeriod } from "./payroll-queries.js";
@@ -11,6 +12,8 @@ import { personnelDirectory } from "./personnel-directory.js";
 const router = Router(); const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 router.use("/payroll", requireModuleAccess("payroll"));
 router.use("/payroll/mark", requirePayrollSection("mark"));
+router.use("/payroll/biometric-reader", requirePayrollSection("mark"));
+router.use("/payroll/biometrics", requirePayrollSection("biometric-admin"));
 router.use("/payroll/attendance", requirePayrollSection("attendance"));
 router.use("/payroll/employees", requirePayrollSection("people"));
 router.use("/payroll/deductions", requirePayrollSection("deductions"));
@@ -31,6 +34,24 @@ function employeeInput(body) {
   return { value: { document: document.slice(0, 30), name: name.slice(0, 160), phone: String(body.phone || "").trim().slice(0, 30), position: String(body.position || "").trim().slice(0, 120), hireDate: body.hireDate || null, shiftStart, salary, transportAllowance: body.transportAllowance !== false, active: body.active !== false } };
 }
 const historyEntry = (text, user) => ({ at: new Date().toISOString(), text, by: user.name || user.username });
+const biometricAudit = (action, req, values = {}, options = {}) => BiometricAudit.create({ action, actorId: req.user.id, ...values }, options);
+
+async function createRealtimeMark(req, res, employee, method, recognitionScore = null) {
+  if (!employee) return res.status(404).json({ error: "Empleado no registrado." });
+  if (!employee.active) return res.status(409).json({ error: "Empleado inactivo." });
+  const type = String(req.body.type || "");
+  if (!MARK_TYPES[type]) return res.status(400).json({ error: "Tipo de marcación no válido." });
+  const now = new Date(), day = payrollDay(now);
+  const rows = await AttendanceMark.findAll({ where: { employeeId: employee.id, markedAt: markRange(day, day) }, order: [["markedAt", "ASC"]] });
+  const types = rows.map((row) => row.type);
+  const duplicate = rows.some((row) => row.type === type && now - row.markedAt < 60000);
+  if (duplicate) return res.status(409).json({ error: "Marcación duplicada; espera un minuto antes de intentar nuevamente.", code: "DUPLICATE_MARK" });
+  const warning = types.includes(type) ? `Ya habías marcado “${MARK_TYPES[type]}” hoy.` : expectedNextMark(types) && expectedNextMark(types) !== type ? `La siguiente marcación esperada era “${MARK_TYPES[expectedNextMark(types)]}”.` : "";
+  if (warning && !req.body.confirmWarning) return res.status(409).json({ error: warning, code: "CONFIRM_MARK" });
+  const mark = await AttendanceMark.create({ employeeId: employee.id, type, markedAt: now, manual: false, method, recognitionScore, createdBy: req.user.id });
+  if (method === "facial") await biometricAudit("FACIAL_MARK", req, { employeeId: employee.id, markId: mark.id, metadata: { type } });
+  return res.status(201).json({ mark, employee: { id: employee.id, name: employee.name }, warning });
+}
 
 router.get("/payroll", asyncRoute(async (req, res) => {
   const sections = req.payrollSectionIds;
@@ -50,24 +71,69 @@ router.get("/payroll/attendance", asyncRoute(async (req, res) => {
 }));
 router.post("/payroll/mark", asyncRoute(async (req, res) => {
   const employee = await PayrollEmployee.findOne({ where: { document: String(req.body.document || "").trim() } });
-  if (!employee) return res.status(404).json({ error: "Cédula no registrada." }); if (!employee.active) return res.status(409).json({ error: "Usuario inactivo." });
-  const type = String(req.body.type || ""); if (!MARK_TYPES[type]) return res.status(400).json({ error: "Tipo de marcación no válido." });
-  const now = new Date();
-  const day = payrollDay(now);
-  const rows = await AttendanceMark.findAll({ where: { employeeId: employee.id, markedAt: markRange(day, day) }, order: [["markedAt", "ASC"]] });
-  const types = rows.map((row) => row.type), warning = types.includes(type) ? `Ya habías marcado “${MARK_TYPES[type]}” hoy.` : expectedNextMark(types) && expectedNextMark(types) !== type ? `La siguiente marcación esperada era “${MARK_TYPES[expectedNextMark(types)]}”.` : "";
-  if (warning && !req.body.confirmWarning) return res.status(409).json({ error: warning, code: "CONFIRM_MARK" });
-  const mark = await AttendanceMark.create({ employeeId: employee.id, type, markedAt: now, manual: false, createdBy: req.user.id }); res.status(201).json({ mark, employee: { id: employee.id, name: employee.name }, warning });
+  return createRealtimeMark(req, res, employee, "document");
+}));
+
+router.get("/payroll/biometric-reader/templates", asyncRoute(async (_req, res) => {
+  const templates = await BiometricTemplate.findAll({ where: { active: true }, include: [{ model: PayrollEmployee, as: "employee", attributes: ["id", "name", "active"], where: { active: true } }] });
+  res.json(templates.map((row) => ({ employeeId: row.employeeId, employeeName: row.employee.name, algorithm: row.algorithm, template: decryptTemplate(row) })));
+}));
+router.post("/payroll/biometric-reader/mark", asyncRoute(async (req, res) => {
+  const score = Number(req.body.score);
+  if (!Number.isFinite(score) || score < 0 || score > 1) return res.status(400).json({ error: "Resultado biométrico no válido." });
+  const template = await BiometricTemplate.findOne({ where: { employeeId: req.body.employeeId, active: true } });
+  if (!template) return res.status(404).json({ error: "La plantilla ya no está disponible." });
+  return createRealtimeMark(req, res, await PayrollEmployee.findByPk(req.body.employeeId), "facial", score);
+}));
+
+router.get("/payroll/biometrics", asyncRoute(async (_req, res) => {
+  const employees = await PayrollEmployee.findAll({ attributes: ["id", "document", "name", "active"], order: [["name", "ASC"]] });
+  const active = await BiometricTemplate.findAll({ where: { active: true }, attributes: ["id", "employeeId", "algorithm", "consentAt", "createdAt"] });
+  const byEmployee = new Map(active.map((row) => [row.employeeId, row]));
+  res.json(employees.map((employee) => ({ ...plain(employee), biometric: byEmployee.get(employee.id) || null })));
+}));
+router.put("/payroll/biometrics/:employeeId", asyncRoute(async (req, res) => {
+  const vector = parseTemplate(req.body.template);
+  if (!vector) return res.status(400).json({ error: "La plantilla facial no tiene el formato esperado." });
+  if (!validateConsent(req.body)) return res.status(400).json({ error: "Debes confirmar la autorización informada y su versión." });
+  const employee = await PayrollEmployee.findByPk(req.params.employeeId);
+  if (!employee) return res.status(404).json({ error: "Empleado no encontrado." });
+  if (!employee.active) return res.status(409).json({ error: "No se puede enrolar un empleado inactivo." });
+  const encrypted = encryptTemplate(vector);
+  const created = await sequelize.transaction(async (transaction) => {
+    const previous = await BiometricTemplate.findOne({ where: { employeeId: employee.id, active: true }, transaction, lock: transaction.LOCK.UPDATE });
+    if (previous) await previous.update({ active: false, retiredAt: new Date(), retiredBy: req.user.id, retireReason: "Reemplazo de plantilla" }, { transaction });
+    const template = await BiometricTemplate.create({ employeeId: employee.id, ...encrypted, algorithm: BIOMETRIC_ALGORITHM, keyVersion: process.env.BIOMETRIC_KEY_VERSION || "v1", consentAt: new Date(), consentTextVersion: req.body.consentTextVersion, createdBy: req.user.id }, { transaction });
+    await biometricAudit(previous ? "TEMPLATE_REPLACED" : "TEMPLATE_ENROLLED", req, { employeeId: employee.id, templateId: template.id, reason: String(req.body.identityVerification || "").slice(0, 500), metadata: { consentTextVersion: req.body.consentTextVersion } }, { transaction });
+    return template;
+  });
+  res.status(201).json({ id: created.id, employeeId: created.employeeId, algorithm: created.algorithm, consentAt: created.consentAt });
+}));
+router.delete("/payroll/biometrics/:employeeId", asyncRoute(async (req, res) => {
+  const reason = manualReason(req.body.reason);
+  if (!reason) return res.status(400).json({ error: "Escribe un motivo de 5 a 500 caracteres." });
+  const changed = await sequelize.transaction(async (transaction) => {
+    const template = await BiometricTemplate.findOne({ where: { employeeId: req.params.employeeId, active: true }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!template) return false;
+    await template.update({ active: false, retiredAt: new Date(), retiredBy: req.user.id, retireReason: reason }, { transaction });
+    await biometricAudit("TEMPLATE_RETIRED", req, { employeeId: template.employeeId, templateId: template.id, reason }, { transaction });
+    return true;
+  });
+  if (!changed) return res.status(404).json({ error: "No hay una plantilla activa." });
+  res.status(204).end();
 }));
 router.post("/payroll/attendance", asyncRoute(async (req, res) => {
   const employee = await PayrollEmployee.findByPk(req.body.employeeId); if (!employee) return res.status(404).json({ error: "Persona no encontrada." });
   const { markedAt, type } = req.body;
   const time = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(markedAt || "") && isPayrollDate(markedAt.slice(0, 10))
     ? new Date(`${markedAt}:00-05:00`) : null;
-  if (!Object.hasOwn(MARK_TYPES, type) || !time) return res.status(400).json({ error: "Completa persona, tipo, fecha y hora válidos." });
-  res.status(201).json(await AttendanceMark.create({ employeeId: employee.id, type, markedAt: time, manual: true, createdBy: req.user.id }));
+  const reason = manualReason(req.body.reason);
+  if (!Object.hasOwn(MARK_TYPES, type) || !time || !reason) return res.status(400).json({ error: "Completa persona, tipo, fecha, hora y un motivo de al menos 5 caracteres." });
+  const mark = await AttendanceMark.create({ employeeId: employee.id, type, markedAt: time, manual: true, method: "manual", manualReason: reason, createdBy: req.user.id });
+  await biometricAudit("MANUAL_MARK", req, { employeeId: employee.id, markId: mark.id, reason, metadata: { type, markedAt } });
+  res.status(201).json(mark);
 }));
-router.delete("/payroll/attendance/:id", asyncRoute(async (req, res) => { const count = await AttendanceMark.destroy({ where: { id: req.params.id } }); if (!count) return res.status(404).json({ error: "Marcación no encontrada." }); res.status(204).end(); }));
+router.delete("/payroll/attendance/:id", asyncRoute(async (req, res) => { const mark = await AttendanceMark.findByPk(req.params.id); if (!mark) return res.status(404).json({ error: "Marcación no encontrada." }); await biometricAudit("MARK_DELETED", req, { employeeId: mark.employeeId, markId: mark.id, reason: String(req.body?.reason || "Corrección desde asistencia").slice(0, 500), metadata: { type: mark.type, markedAt: mark.markedAt } }); await mark.destroy(); res.status(204).end(); }));
 router.get("/payroll/employees", manageMasterPersonnel, asyncRoute(async (_req, res) => {
   const [employees, directory] = await Promise.all([
     PayrollEmployee.findAll({ order: [["name", "ASC"]] }),

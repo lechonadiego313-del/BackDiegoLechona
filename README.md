@@ -2,6 +2,18 @@
 
 API REST para la aplicación de gestión de calidad e inocuidad. Usa Node.js, Express, Sequelize y PostgreSQL en Neon.
 
+## Asistencia biométrica web
+
+La cámara se abre exclusivamente en el navegador (HTTPS o localhost). YuNet y SFace se ejecutan con WebAssembly en el dispositivo; las imágenes y el video no se envían a la API ni se guardan. Neon conserva solo vectores SFace cifrados con AES-256-GCM y vinculados a `payroll_employees`. No existe detección de vida verificada.
+
+Antes de publicar, ejecute `migrations/010_payroll_biometrics_up.sql` en Neon. La reversión `010_payroll_biometrics_down.sql` elimina permanentemente plantillas y auditoría. En Render agregue:
+
+- `BIOMETRIC_ENCRYPTION_KEY`: exactamente 32 bytes aleatorios codificados en Base64. No reutilice `JWT_SECRET`.
+- `BIOMETRIC_KEY_VERSION`: identificador no secreto, por ejemplo `v1`.
+- `CORS_ORIGIN`: lista separada por comas con el dominio HTTPS exacto de Vercel y, solo si se necesita, orígenes locales. No use `*` en producción.
+
+Conceda `Nómina > Marcar` a los lectores y `Nómina > Administrar biometría` únicamente al personal que enrola, reemplaza o retira plantillas. El enrolamiento exige aviso/autorización y verificación presencial documentada. Deben definirse con asesoría competente las bases legales, retención, atención de derechos e incidentes aplicables en Colombia; el software no garantiza cumplimiento normativo.
+
 ## Control de salidas
 
 El módulo usa las tablas `dispatch_products`, `dispatch_presentations`, `dispatches` y `dispatch_items`. Antes de desplegar una versión que incluya el módulo:

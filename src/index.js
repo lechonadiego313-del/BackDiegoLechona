@@ -71,6 +71,9 @@ const allowedOrigins = (process.env.CORS_ORIGIN || "https://prueba-d-lechonaxdxd
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
+if (process.env.NODE_ENV === "production" && allowedOrigins.includes("*")) {
+  throw new Error("CORS_ORIGIN no puede contener * en producción.");
+}
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) return callback(null, true);
