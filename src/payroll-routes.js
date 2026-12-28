@@ -110,7 +110,14 @@ router.put("/payroll/biometrics/:employeeId", asyncRoute(async (req, res) => {
   if (!employee) return res.status(404).json({ error: "Empleado no encontrado." });
   if (!employee.active) return res.status(409).json({ error: "No se puede enrolar un empleado inactivo." });
   const samples = [];
-  for (const image of images) samples.push(await faceInference.extractTemplate(image));
+  for (const [index, image] of images.entries()) {
+    try {
+      samples.push(await faceInference.extractTemplate(image, { enrollment: true }));
+    } catch (error) {
+      if (![400, 503].includes(error.status)) throw error;
+      return res.status(error.status).json({ error: `Muestra ${index + 1} de 3. ${error.message}` });
+    }
+  }
   if (samples.some((left, index) => samples.slice(index + 1).some((right) => !nearestTemplate(left, [{ vector: right }])))) {
     return res.status(422).json({ error: "Las muestras no son consistentes. Vuelve a capturarlas." });
   }

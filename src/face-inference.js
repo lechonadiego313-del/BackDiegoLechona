@@ -3,18 +3,25 @@ import { fileURLToPath } from "node:url";
 import { parseTemplate } from "./biometric-domain.js";
 
 const script = fileURLToPath(new URL("./face-inference.py", import.meta.url));
-let running = 0;
+let currentInference;
+let enrollmentWaiting = false;
 
-export async function extractTemplate(image, { presenceOnly = false } = {}) {
+export async function extractTemplate(image, { presenceOnly = false, enrollment = false } = {}) {
   if (typeof image !== "string" || image.length > 220000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
     throw Object.assign(new Error("Captura JPEG inválida o demasiado grande."), { status: 400 });
   }
-  if (running >= 1) {
-    throw Object.assign(new Error("El lector está ocupado. Intenta nuevamente."), { status: 503 });
+  if (currentInference || enrollmentWaiting) {
+    if (!enrollment || enrollmentWaiting) {
+      throw Object.assign(new Error("El lector está procesando otra captura. Espera unos segundos e intenta nuevamente."), { status: 503 });
+    }
+    enrollmentWaiting = true;
+    try {
+      await currentInference.catch(() => {});
+    } finally {
+      enrollmentWaiting = false;
+    }
   }
-  running += 1;
-  try {
-    return await new Promise((resolve, reject) => {
+  const job = new Promise((resolve, reject) => {
       const { PATH, SystemRoot, WINDIR, TEMP, TMP } = process.env;
       const env = Object.fromEntries(Object.entries({ PATH, SystemRoot, WINDIR, TEMP, TMP }).filter(([, value]) => value));
       const args = presenceOnly ? [script, "--presence"] : [script];
@@ -39,9 +46,12 @@ export async function extractTemplate(image, { presenceOnly = false } = {}) {
       });
       child.stdin.on("error", () => {});
       child.stdin.end(Buffer.from(image, "base64"));
-    });
+  });
+  currentInference = job;
+  try {
+    return await job;
   } finally {
-    running -= 1;
+    if (currentInference === job) currentInference = undefined;
   }
 }
 
