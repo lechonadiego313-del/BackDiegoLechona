@@ -1,0 +1,11 @@
+ README.md                                  | 12 [32m++++[m
+ migrations/010_payroll_biometrics_down.sql |  9 [32m+++[m
+ migrations/010_payroll_biometrics_up.sql   | 24 [32m++++++++[m
+ src/biometric-domain.js                    | 43 [32m++++++++++++++[m
+ src/database.js                            | 18 [32m++++++[m
+ src/index.js                               |  3 [32m+[m
+ src/module-access.js                       |  1 [32m+[m
+ src/payroll-routes.js                      | 90 [32m++++++++++++++++++++++++++[m[31m----[m
+ test/biometric-domain.test.js              | 29 [32m++++++++++[m
+ test/module-access.test.js                 |  3 [32m+[m[31m-[m
+ 10 files changed, 219 insertions(+), 13 deletions(-)

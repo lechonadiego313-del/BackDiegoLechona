@@ -1033,7 +1033,7 @@ app.use((error, req, res, _next) => {
   if (error.status === 413) return res.status(413).json({ error: "El tamaño de la solicitud supera el límite." });
   if (error.type === "entity.parse.failed") return res.status(400).json({ error: "El cuerpo JSON no es válido." });
   if ([400, 404, 409, 503].includes(error.status)) {
-    return res.status(error.status).json({ error: error.message });
+    return res.status(error.status).json({ error: error.message, ...(error.code === "FACE_ABSENT" && { code: error.code }) });
   }
   console.error(error);
   if (error.name === "SequelizeUniqueConstraintError") {

@@ -44,6 +44,19 @@ test("routes reject a client score and enrollment without consent", async () => 
   assert.equal(res.code, 400);
 });
 
+test("checking for an empty camera frame does not create a mark", async (t) => {
+  const infer = t.mock.method(faceInference, "extractTemplate", async (image, options) => {
+    assert.equal(image, "AAA=");
+    assert.deepEqual(options, { presenceOnly: true });
+    return false;
+  });
+  const write = t.mock.method(AttendanceMark, "create", async () => assert.fail("Unexpected mark"));
+  const response = await invoke("post", "/payroll/biometric-reader/mark", { image: "AAA=", presenceOnly: true });
+  assert.deepEqual(response.payload, { present: false });
+  assert.equal(infer.mock.callCount(), 1);
+  assert.equal(write.mock.callCount(), 0);
+});
+
 test("enrollment encrypts fictitious samples and facial marks use the server match", async (t) => {
   const originalKey = process.env.BIOMETRIC_ENCRYPTION_KEY;
   process.env.BIOMETRIC_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -84,6 +97,11 @@ test("enrollment encrypts fictitious samples and facial marks use the server mat
   });
   assert.equal(marked.code, 201);
   assert.equal(marked.payload.mark.employeeId, employee.id);
+  assert.deepEqual(actions, ["TEMPLATE_ENROLLED", "FACIAL_MARK"]);
+  const stillPresent = await invoke("post", "/payroll/biometric-reader/mark", {
+    image: "AAA=", previousEmployeeId: employee.id,
+  });
+  assert.deepEqual(stillPresent.payload, { sameEmployee: true });
   assert.deepEqual(actions, ["TEMPLATE_ENROLLED", "FACIAL_MARK"]);
   infer.mock.mockImplementation(async () => Array.from({ length: 128 }, (_, i) => Number(i === 1)));
   assert.equal((await invoke("post", "/payroll/biometric-reader/mark", { type: "E", image: "AAA=" })).code, 422);

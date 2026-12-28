@@ -5,7 +5,7 @@ import { parseTemplate } from "./biometric-domain.js";
 const script = fileURLToPath(new URL("./face-inference.py", import.meta.url));
 let running = 0;
 
-export async function extractTemplate(image) {
+export async function extractTemplate(image, { presenceOnly = false } = {}) {
   if (typeof image !== "string" || image.length > 220000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
     throw Object.assign(new Error("Captura JPEG inválida o demasiado grande."), { status: 400 });
   }
@@ -17,11 +17,19 @@ export async function extractTemplate(image) {
     return await new Promise((resolve, reject) => {
       const { PATH, SystemRoot, WINDIR, TEMP, TMP } = process.env;
       const env = Object.fromEntries(Object.entries({ PATH, SystemRoot, WINDIR, TEMP, TMP }).filter(([, value]) => value));
-      const child = execFile(process.env.BIOMETRIC_PYTHON || "python3", [script], {
+      const args = presenceOnly ? [script, "--presence"] : [script];
+      const child = execFile(process.env.BIOMETRIC_PYTHON || "python3", args, {
         timeout: 12000, maxBuffer: 16384, env: { ...env, OPENCV_IO_MAX_IMAGE_PIXELS: "409600" },
       }, (error, stdout) => {
+        if (error?.code === 3) {
+          if (presenceOnly) return resolve(false);
+          return reject(Object.assign(new Error("Acércate a la cámara y mira de frente."), { status: 400, code: "FACE_ABSENT" }));
+        }
+        if (error?.killed) return reject(Object.assign(new Error("El análisis facial superó el tiempo de espera. Intenta de nuevo con buena iluminación."), { status: 503 }));
+        if (error?.code === "ENOENT") return reject(Object.assign(new Error("El ejecutable de Python configurado para el lector no está disponible."), { status: 503 }));
         if (error?.code === 2) return reject(Object.assign(new Error("Captura inválida. Debe verse un solo rostro, de frente y cerca."), { status: 400 }));
         if (!error) {
+          if (presenceOnly && stdout.trim() === "true") return resolve(true);
           try {
             const vector = parseTemplate(JSON.parse(stdout));
             if (vector) return resolve(vector);

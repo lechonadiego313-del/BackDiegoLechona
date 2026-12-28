@@ -81,10 +81,17 @@ router.post("/payroll/mark", asyncRoute(async (req, res) => {
 }));
 
 router.post("/payroll/biometric-reader/mark", asyncRoute(async (req, res) => {
+  if (req.body.presenceOnly === true) {
+    const present = await faceInference.extractTemplate(req.body.image, { presenceOnly: true });
+    return res.json({ present });
+  }
   const probe = await faceInference.extractTemplate(req.body.image);
   const templates = await BiometricTemplate.findAll({ where: { active: true, algorithm: BIOMETRIC_ALGORITHM }, include: [{ model: PayrollEmployee, as: "employee", attributes: ["id", "active"], where: { active: true } }] });
   const match = nearestTemplate(probe, templates.map((row) => ({ id: row.id, employee: row.employee, vector: decryptTemplate(row) })));
   if (!match) return res.status(422).json({ error: "Rostro sin coincidencia clara. Intenta de nuevo o usa la marcación manual." });
+  if (req.body.previousEmployeeId === match.employee.id) {
+    return res.json({ sameEmployee: true });
+  }
   return createRealtimeMark(req, res, match.employee, "facial", match.id);
 }));
 
