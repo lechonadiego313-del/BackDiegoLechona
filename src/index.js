@@ -93,7 +93,12 @@ app.use((req, res, next) => {
   };
   next();
 });
-app.use(express.json({ limit: "25mb" }));
+const parseBiometricJson = express.json({ limit: "680kb" });
+const parseJson = express.json({ limit: "25mb" });
+app.use((req, res, next) => {
+  const biometric = /^\/api\/payroll\/(?:biometric-reader|biometrics)(?:\/|$)/.test(req.path);
+  (biometric ? parseBiometricJson : parseJson)(req, res, next);
+});
 
 function requireModule(req, res, next) {
   if (!moduleIds.has(req.params.moduleId)) return res.status(404).json({ error: "Programa no encontrado." });
@@ -1025,7 +1030,9 @@ app.use((error, req, res, _next) => {
   if (error.name === "SequelizeForeignKeyConstraintError" && error.index === "payroll_employees_masterItemId_fkey") {
     return res.status(409).json({ error: "El registro del maestro está vinculado a Nómina o ya no existe." });
   }
-  if (error.status === 400 || error.status === 404 || error.status === 409) {
+  if (error.status === 413) return res.status(413).json({ error: "El tamaño de la solicitud supera el límite." });
+  if (error.type === "entity.parse.failed") return res.status(400).json({ error: "El cuerpo JSON no es válido." });
+  if ([400, 404, 409, 503].includes(error.status)) {
     return res.status(error.status).json({ error: error.message });
   }
   console.error(error);

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 
-export const BIOMETRIC_ALGORITHM = "opencv-sface-2021dec";
+export const BIOMETRIC_ALGORITHM = "opencv-sface-2021dec-server-v1";
 export const TEMPLATE_LENGTH = 128;
 
 export function parseTemplate(value) {

@@ -19,6 +19,7 @@ ALTER TABLE attendance_marks ADD COLUMN IF NOT EXISTS method VARCHAR(20) NOT NUL
 ALTER TABLE attendance_marks ADD COLUMN IF NOT EXISTS "manualReason" VARCHAR(500);
 ALTER TABLE attendance_marks ADD COLUMN IF NOT EXISTS "recognitionScore" DECIMAL(7,6);
 DO $$ BEGIN
-  ALTER TABLE attendance_marks ADD CONSTRAINT attendance_manual_reason_required CHECK (NOT manual OR length(trim("manualReason")) >= 5) NOT VALID;
+  ALTER TABLE attendance_marks ADD CONSTRAINT attendance_manual_reason_required_v2
+    CHECK (method <> 'manual' OR (manual AND "createdBy" IS NOT NULL AND "manualReason" IS NOT NULL AND length(trim("manualReason")) >= 5)) NOT VALID;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 COMMIT;
